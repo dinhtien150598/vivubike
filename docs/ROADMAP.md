@@ -61,6 +61,14 @@
 
 ---
 
+
+### Phase 4-prep — Multi-instance readiness ✅ HOÀN TẤT (2026-10-02, `337b3d9`)
+
+Điều kiện cần cho 4.1 (API replicas): hai trạng thái in-process đã chuyển sang Redis —
+- **Rate limits**: `@nest-lab/throttler-storage-redis` — counters dùng chung qua Redis, global 100/phút + 5/phút auth đúng nghĩa across replicas (verify: lần 6 login sai → 429).
+- **Socket fan-out**: `@socket.io/redis-adapter` — trip:state/trip:ended từ instance B tới được client nối instance A.
+- Còn in-process (chấp nhận được): telemetry write-behind buffer (per-instance, DB re-read bảo toàn đúng trạng thái), metrics registry (per-instance là chuẩn Prometheus).
+
 ## Phase 4 — 10k user đồng thời 🚀
 
 **Điều kiện vào phase:** Phase 1.6 + 3.2 hoàn tất (hết trạng thái single-instance).

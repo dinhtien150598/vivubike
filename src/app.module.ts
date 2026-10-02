@@ -31,6 +31,8 @@ import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerModule } from '@nestjs/throttler';
+import { ThrottlerStorageRedisService } from '@nest-lab/throttler-storage-redis';
+import Redis from 'ioredis';
 import { randomUUID } from 'node:crypto';
 import 'dotenv/config';
 import { HttpThrottlerGuard } from '@common/guards/http-throttler.guard';
@@ -53,6 +55,7 @@ import { MetricsModule } from '@shared/metrics/metrics.module';
 import { QueueModule } from '@shared/queue/queue.module';
 import { RabbitmqModule } from '@shared/rabbitmq/rabbitmq.module';
 import { RedisModule } from '@shared/redis/redis.module';
+import { RedisService } from '@shared/redis/redis.service';
 import { RuntimeModule } from '@shared/runtime/runtime.module';
 import { SystemConfigModule } from './modules/system-config/system-config.module';
 import { SocketModule } from '@shared/socket/socket.module';
@@ -95,7 +98,17 @@ import { StringeeModule } from '@shared/stringee/stringee.module';
       load: [configuration],
       envFilePath: ['.env'],
     }),
-    ThrottlerModule.forRoot([{ name: 'default', ttl: 60_000, limit: 100 }]),
+    ThrottlerModule.forRootAsync({
+      // Redis storage → rate limits are GLOBAL across API replicas
+      // (in-memory storage resets per process, multiplying every limit
+      // by the replica count).
+      imports: [RedisModule],
+      inject: [RedisService],
+      useFactory: (redisService: { redisClient: Redis }) => ({
+        throttlers: [{ name: 'default', ttl: 60_000, limit: 100 }],
+        storage: new ThrottlerStorageRedisService(redisService.redisClient),
+      }),
+    }),
     I18nModule.forRoot({
       fallbackLanguage: 'en',
       loaderOptions: {

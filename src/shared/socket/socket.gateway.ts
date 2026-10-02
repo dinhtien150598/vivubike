@@ -8,6 +8,8 @@ import {
   WebSocketServer,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
+import { createAdapter } from '@socket.io/redis-adapter';
+import Redis from 'ioredis';
 import { EntityManager } from 'typeorm';
 import { TokenService } from '@common/auth/token.service';
 import NotificationCountRequest from '@modules/notification/entities/notification-count-request.entity';
@@ -51,6 +53,22 @@ export class SocketGateway implements OnGatewayConnection, OnGatewayDisconnect {
    *    wrong-audience token must not silently degrade into "connected
    *    but no room".
    */
+  /**
+   * Redis adapter — trip:state / trip:ended emits cross API replicas
+   * (a user connected to instance A receives events emitted from
+   * instance B). Requires only the standard redis config.
+   */
+  afterInit(server: Server) {
+    if (process.env.REDIS_HOST) {
+      const redisOpts = {
+        host: process.env.REDIS_HOST,
+        port: Number(process.env.REDIS_PORT) || 6379,
+        password: process.env.REDIS_PASSWORD || undefined,
+      };
+      server.adapter(createAdapter(new Redis(redisOpts), new Redis(redisOpts)));
+    }
+  }
+
   async handleConnection(client: Socket) {
     const token = client.handshake?.auth?.token;
     if (!token) return;
