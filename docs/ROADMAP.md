@@ -20,6 +20,8 @@
 | 1.6 ✅ | Chuyển JobRegister in-memory (warning-end-rent, GPS interval jobs) → BullMQ delayed/repeatable jobs | M | Bỏ ràng buộc single-instance, job sống qua restart |
 
 **Kết quả:** 0 ca kẹt cần admin; nền tảng scale ngang đã mở khóa.
+
+**Bổ sung sau close (2026-10-02):** E2E suite 27 tests/6 spec (test/e2e — HTTP + DB asserts, mock telemetry) tự động hóa toàn bộ quy trình verify thủ công; CI thêm job `e2e` chạy full stack trên service containers. Fix 2 bug CI: drift-check exit code + thiếu exclude build config. Tổng cộng **39 unit + 27 e2e = 66 automated tests**, CI xanh toàn diện.
 **Verify ĐÃ PASS:** idempotency replay (header + không double-charge) · auto-cancel overdue (refund 50k + bike LOCKED) · auto-end overtime 130' (OT phí 16k + trace tự động) · sweeper lock-chết cùng pipeline. Mọi luồng test bằng mock telemetry trên DB thật.
 
 ---
