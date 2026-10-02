@@ -117,16 +117,17 @@ export class TripController {
     return this.reservationService.cancelOwn(reservationId, user, i18n.lang);
   }
 
-  // cảnh báo chuyến đi sắp hết tiền
+  // cảnh báo chuyến đi sắp hết hạn vé / trạm đóng cửa (15'/5' trước
+  // deadline — redesign 2026-10-02)
   @EventPattern('schedule_warning_end_rent')
   async scheduleWarningEndRent(
-    @Payload() payload: { userId: number; sheduleTime: string; rentId: number },
+    @Payload() payload: { userId: number; deadline: string; rentId: number },
     @Ctx() context: RmqContext,
   ) {
     try {
       await this.tripService.scheduleWarningEndRent(
         +payload.userId,
-        payload.sheduleTime,
+        payload.deadline,
         +payload.rentId,
       );
       this.ack(context);

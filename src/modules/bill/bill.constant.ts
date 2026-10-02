@@ -12,6 +12,12 @@ export enum BillAction {
   CANCEL_PENDING_RENT = 'CANCEL_PENDING_RENT', // Huỷ chuyến đi,
   DEBT_POINT_PAY = 'DEBT_POINT_PAY', // Thanh toán nợ điểm
   REFERRAL_REWARD = 'REFERRAL_REWARD', // Thưởng giới thiệu (chuyến COMPLETED đầu tiên của người được giới thiệu)
+  /**
+   * Ticket-flow redesign 2026-10-02 — phạt +15.000 điểm khi quá ngày
+   * chưa trả xe (sweeper hằng ngày, exactly-once per rent per ngày qua
+   * guard bill; KHÔNG tự kết thúc chuyến — product chỉ yêu cầu tính tiền).
+   */
+  OVERDAY_PENALTY = 'OVERDAY_PENALTY', // Phạt quá ngày chưa trả xe
 }
 
 export enum BillType {

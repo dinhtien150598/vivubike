@@ -27,5 +27,6 @@
   "unlockPendingRent": "Bicycle unlocked or status rent not pending rent.",
   "unlockPendingRent.fail": "Failed. Please contact support.",
   "cancelPendingRent": "Failed. Please select unlock to continue. If lock not unlocked, please report to support.",
-  "cancelPendingRent.fail": "Failed. Please report to support."
+  "cancelPendingRent.fail": "Failed. Please report to support.",
+  "outsideHours": "Outside operating hours (0:00-22:00). Please come back later."
 }

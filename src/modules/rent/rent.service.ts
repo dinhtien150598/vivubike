@@ -41,7 +41,7 @@ import { RentingDto } from './dto/renting.dto';
 import { RentTrace } from './entities/rent-trace.entity';
 import Rent from './entities/rent.entity';
 import { MAX_RENT, RentStatus, StateBicycle, StateRent } from './rent.constant';
-import { TicketStatus, TicketType } from '../ticket/ticket.constant';
+import { TicketType } from '../ticket/ticket.constant';
 import { TripStateService } from './trip-state.service';
 
 dayjs.extend(utc);
@@ -538,19 +538,10 @@ export class RentService {
               },
             );
 
-            if (ticketUser.ticket.type === TicketType.DAY) {
-              ticketUser.status = TicketStatus.NOT_USED;
-              ticketUser.startTime = null;
-              ticketUser.endTime = null;
-              await transactionManager
-                .getRepository(TicketUser)
-                .save(ticketUser);
-            } else {
-              ticketUser.status = TicketStatus.CANCELLED;
-              await transactionManager
-                .getRepository(TicketUser)
-                .save(ticketUser);
-            }
+            // Ticket-flow redesign 2026-10-02 — refund của admin hoàn
+            // ĐIỂM CHUYẾN (bill PAY_RENT) chứ không thu hồi pass: cả
+            // DAY/BLOCK/MONTH đều là pass còn giá trị sử dụng, reset
+            // NOT_USED/CANCELLED kiểu cũ sẽ phá cửa sổ hiệu lực của vé.
           },
         );
       } else {
@@ -578,19 +569,10 @@ export class RentService {
             rent.status = RentStatus.REFUND;
             await transactionManager.getRepository(Rent).save(rent);
 
-            if (ticketUser.ticket.type === TicketType.DAY) {
-              ticketUser.status = TicketStatus.NOT_USED;
-              ticketUser.startTime = null;
-              ticketUser.endTime = null;
-              await transactionManager
-                .getRepository(TicketUser)
-                .save(ticketUser);
-            } else {
-              ticketUser.status = TicketStatus.CANCELLED;
-              await transactionManager
-                .getRepository(TicketUser)
-                .save(ticketUser);
-            }
+            // Ticket-flow redesign 2026-10-02 — refund của admin hoàn
+            // ĐIỂM CHUYẾN (bill PAY_RENT) chứ không thu hồi pass: cả
+            // DAY/BLOCK/MONTH đều là pass còn giá trị sử dụng, reset
+            // NOT_USED/CANCELLED kiểu cũ sẽ phá cửa sổ hiệu lực của vé.
           },
         );
       }

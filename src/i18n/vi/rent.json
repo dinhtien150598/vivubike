@@ -26,5 +26,6 @@
   "unlockPendingRent": "Khoá xe đã mở hoặc chuyến đi không ở trạng thái chờ thuê.",
   "unlockPendingRent.fail": "Không thành công, vui lòng thử lại sau 10 giây.",
   "cancelPendingRent": "Không thành công. Vui lòng chọn mở khoá xe để tiếp tục. Trường hợp khoá không mở, hãy báo cáo cho bộ phận hỗ trợ để có thể xử lý kịp thời.",
-  "cancelPendingRent.fail": "Không thành công. Quá thời gian huỷ chuyến đi trong khoảng 5 phút. Vui lòng liên hệ bộ phận hỗ trợ để được xử lý kịp thời."
+  "cancelPendingRent.fail": "Không thành công. Quá thời gian huỷ chuyến đi trong khoảng 5 phút. Vui lòng liên hệ bộ phận hỗ trợ để được xử lý kịp thời.",
+  "outsideHours": "Ngoài khung giờ hoạt động (0h-22h). Vui lòng quay lại sau."
 }

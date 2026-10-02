@@ -80,6 +80,10 @@ jobs:
       RABBITMQ_QUEUE_NAME: vivubike
       REDIS_HOST: localhost
       REDIS_PORT: '6379'
+      # '' (no password) — the sweeper specs enqueue BullMQ jobs directly
+      # and this env tells them CI redis has no AUTH (helpers.ts maps ''
+      # to no-password; unset would mean the local compose default).
+      REDIS_PASSWORD: ''
       PORT: '4000'
       # admin seed fails loudly when these are missing (npm run seed)
       ADMIN_USERNAME: admin
@@ -101,6 +105,9 @@ jobs:
       APP_ENV: ci
       APP_LOGGER: 'false'
       CRONJOB: 'true'
+      # Redesign 2026-10-02 — the 0h-22h unlock gate is off for e2e: the
+      # runner executes at any hour and specs must unlock at all times.
+      RENTAL_TIME_GATE: 'off'
 
     steps:
       - uses: actions/checkout@v7

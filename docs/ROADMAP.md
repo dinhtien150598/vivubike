@@ -69,6 +69,10 @@
 - **Socket fan-out**: `@socket.io/redis-adapter` — trip:state/trip:ended từ instance B tới được client nối instance A.
 - Còn in-process (chấp nhận được): telemetry write-behind buffer (per-instance, DB re-read bảo toàn đúng trạng thái), metrics registry (per-instance là chuẩn Prometheus).
 
+## Phase 3.9 — Vé đa chuyến + rule nợ (product chốt 2026-10-02) ✅ HOÀN TẤT (`f038b12`)
+
+DAY/BLOCK/MONTH đều là **pass đi nhiều chuyến không giới hạn lượt unlock** trong window hiệu lực (DAY: đến hết ngày · BLOCK: ca 4h từ unlock đầu · MONTH: 30 ngày). OT per-ride >50' vẫn tính (trừ MONTH free). Warning 15'/5' trước deadline (min closeTime, hết window). Penalty qua ngày +15k/đêm. Chi tiết: docs/API_CONTRACT.md mục vé.
+
 ## Phase 4 — 10k user đồng thời 🚀
 
 **Điều kiện vào phase:** Phase 1.6 + 3.2 hoàn tất (hết trạng thái single-instance).

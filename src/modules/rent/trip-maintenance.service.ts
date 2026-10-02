@@ -3,6 +3,13 @@ import {
   getRepository,
   isLegacyDataSourceReady,
 } from '@common/utils/legacy-repository';
+import {
+  BillAction,
+  BillType,
+  TransactionType,
+} from '@modules/bill/bill.constant';
+import Bill from '@modules/bill/entities/bill.entity';
+import Device from '@modules/device/entities/device.entity';
 import { NotificationService } from '@modules/notification/notification.service';
 import { SystemConfig } from '@modules/system-config/entities/system-config.entity';
 import { WalletService } from '@modules/user/wallet.service';
@@ -10,9 +17,11 @@ import { LockCommandService } from '@shared/lock-command/lock-command.service';
 import {
   JOB_AUTO_CANCEL_SWEEP,
   JOB_AUTO_END_OVERTIME_SWEEP,
+  JOB_OVERDAY_PENALTY_SWEEP,
   JOB_POSITION_INTERVAL_RESET,
   JOB_RESERVATION_EXPIRE,
-  JOB_WARNING_END_RENT,
+  JOB_WARNING_END_RENT_15,
+  JOB_WARNING_END_RENT_5,
   QUEUE_MAINTENANCE,
   QUEUE_TRIP_JOBS,
 } from '@shared/queue/queue.constants';
@@ -28,20 +37,29 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import * as dayjs from 'dayjs';
 import { Job, Worker } from 'bullmq';
-import { Brackets, Repository } from 'typeorm';
+import { Brackets, MoreThanOrEqual, Repository } from 'typeorm';
 import { I18nService } from 'nestjs-i18n';
 import Rent from './entities/rent.entity';
 import { RentStatus } from './rent.constant';
 import { RentService } from './rent.service';
 import { ReservationService } from './reservation.service';
-import { TripService } from './trip.service';
+import { computeRentDeadline, TripService } from './trip.service';
 
 /** Task 1.2 — auto-cancel sweep cadence. */
 const SWEEP_AUTO_CANCEL_INTERVAL_MS = 60_000;
 /** Task 1.4 — auto-end-overtime sweep cadence. */
 const SWEEP_AUTO_END_OVERTIME_INTERVAL_MS = 5 * 60_000;
+/**
+ * Redesign 2026-10-02 — sweep phạt quá ngày. Guard bill theo
+ * (rent, ngày) nên quà dày chỉ tốn query; chọn giờ để khớp "phạt theo
+ * đêm" của product.
+ */
+const SWEEP_OVERDAY_PENALTY_INTERVAL_MS = 3_600_000;
 /** Task 1.3 — a lock without a heartbeat for this long is dead. */
 const LOCK_DEAD_AFTER_MINUTES = 15;
+
+/** Redesign 2026-10-02 — mức phạt quá ngày chưa trả xe (env ghi đè). */
+const DEFAULT_OVERDAY_PENALTY_POINTS = 15_000;
 
 /**
  * Phase-1 money protection: the BullMQ WORKER + sweeper fleet.
@@ -143,6 +161,11 @@ export class TripMaintenanceService
         JOB_AUTO_END_OVERTIME_SWEEP,
         SWEEP_AUTO_END_OVERTIME_INTERVAL_MS,
       );
+      await this.queueService.ensureRepeatable(
+        QUEUE_MAINTENANCE,
+        JOB_OVERDAY_PENALTY_SWEEP,
+        SWEEP_OVERDAY_PENALTY_INTERVAL_MS,
+      );
     } catch (error) {
       // Deferred off the hook, so a startup failure no longer fails
       // Nest boot — surface it loudly and let the supervisor restart.
@@ -176,6 +199,8 @@ export class TripMaintenanceService
               return await this.sweepStuckRents();
             case JOB_AUTO_END_OVERTIME_SWEEP:
               return await this.sweepOvertime();
+            case JOB_OVERDAY_PENALTY_SWEEP:
+              return await this.sweepOverdayPenalty();
             default:
               this.logger.warn(
                 `[${QUEUE_MAINTENANCE}] unknown job name: ${job.name}`,
@@ -198,10 +223,17 @@ export class TripMaintenanceService
       async (job: Job) => {
         try {
           switch (job.name) {
-            case JOB_WARNING_END_RENT:
+            case JOB_WARNING_END_RENT_15:
               return await this.tripService.processWarningEndRent(
                 Number(job.data.userId),
                 Number(job.data.rentId),
+                15,
+              );
+            case JOB_WARNING_END_RENT_5:
+              return await this.tripService.processWarningEndRent(
+                Number(job.data.userId),
+                Number(job.data.rentId),
+                5,
               );
             case JOB_POSITION_INTERVAL_RESET:
               return await this.processPositionIntervalReset(job);
@@ -346,6 +378,127 @@ export class TripMaintenanceService
           `[auto-end-overtime-sweep] rent ${rent.id} failed: ${error?.message}`,
         );
       }
+    }
+  }
+
+  /**
+   * Redesign 2026-10-02 — phạt QUÁ NGÀY chưa trả xe (+15.000 điểm, env
+   * OVERDAY_PENALTY_POINTS ghi đè): mọi rent ACTIVE/TEMPORARY đã qua
+   * deadline (computeRentDeadline — cùng công thức với job cảnh báo
+   * 15'/5') mà CHƯA bị phạt trong hôm nay → Bill OVERDAY_PENALTY điểm
+   * ÂM + adjust ví (user có thể âm → nợ, chặn unlock qua debt gate) +
+   * FCM. KHÔNG tự kết thúc chuyến — product chỉ yêu cầu tính tiền.
+   * Exactly-once theo ngày: guard tồn tại Bill OVERDAY_PENALTY của rent
+   * với createdAt >= đầu hôm nay (giờ VN) → skip.
+   */
+  async sweepOverdayPenalty(): Promise<void> {
+    const penaltyPoints =
+      Number(process.env.OVERDAY_PENALTY_POINTS) ||
+      DEFAULT_OVERDAY_PENALTY_POINTS;
+    // đầu "hôm nay" giờ VN (app chạy TZ=UTC): neo (now + 7h) về đầu ngày
+    // UTC rồi trừ 7h — cùng quy ước với ticket.service (endOfTodayVn);
+    // startOf('day') − 7h kiểu cũ sai ngày trong khung 00:00–07:00 VN
+    const startOfToday = dayjs()
+      .add(7, 'hour')
+      .startOf('day')
+      .subtract(7, 'hour')
+      .toDate();
+    const now = dayjs();
+
+    const actives: Rent[] = await this.rentRepository
+      .createQueryBuilder('rent')
+      .leftJoinAndSelect('rent.ticket', 'ticketUser')
+      .leftJoinAndSelect('ticketUser.ticket', 'ticket')
+      .leftJoinAndSelect('rent.stationStart', 'stationStart')
+      .where('rent.status IN (:...statuses)', {
+        statuses: [RentStatus.ACTIVE, RentStatus.TEMPORARY],
+      })
+      .getMany();
+
+    const due = actives.filter((rent) => {
+      try {
+        return computeRentDeadline(rent).isBefore(now);
+      } catch {
+        return false;
+      }
+    });
+    if (!due.length) return;
+    this.logger.log(
+      `[overday-penalty-sweep] ${due.length} rent(s) past deadline`,
+    );
+
+    for (const rent of due) {
+      try {
+        await this.applyOverdayPenalty(rent, penaltyPoints, startOfToday);
+      } catch (error) {
+        // một rent xấu không chặn phần còn lại — sweep sau nhặt lại
+        this.logger.error(
+          `[overday-penalty-sweep] rent ${rent.id} failed: ${error?.message}`,
+        );
+      }
+    }
+  }
+
+  /** Án phạt cho 1 rent: guard bill theo ngày → tx (ví + bill) → FCM. */
+  private async applyOverdayPenalty(
+    rent: Rent,
+    penaltyPoints: number,
+    startOfToday: Date,
+  ): Promise<void> {
+    // exactly-once per (rent, ngày): đã có bill phạt hôm nay thì bỏ qua
+    const alreadyToday = await getRepository(Bill).findOne({
+      where: {
+        action: BillAction.OVERDAY_PENALTY,
+        rentId: rent.id,
+        createdAt: MoreThanOrEqual(startOfToday),
+      },
+    });
+    if (alreadyToday) return;
+
+    await this.rentRepository.manager.transaction(
+      async (transactionManager) => {
+        await this.walletService.lockWallet(transactionManager, rent.userId);
+        await this.walletService.adjust(transactionManager, rent.userId, {
+          points: -penaltyPoints,
+        });
+
+        const nBill = new Bill();
+        nBill.amount = -penaltyPoints;
+        nBill.points = -penaltyPoints;
+        nBill.action = BillAction.OVERDAY_PENALTY;
+        nBill.userId = rent.userId;
+        nBill.rentId = rent.id;
+        nBill.type = BillType.BALANCE;
+        nBill.transactionType = TransactionType.REVENUE;
+        nBill.description = 'Phạt quá ngày chưa trả xe';
+        await transactionManager.getRepository(Bill).save(nBill);
+      },
+    );
+
+    this.logger.log(
+      `[overday-penalty-sweep] rent ${rent.id} penalized -${penaltyPoints}`,
+    );
+
+    // FCM best-effort sau khi commit tiền
+    try {
+      const devices = await getRepository(Device).find({
+        where: { userId: rent.userId },
+        order: { id: 'DESC' },
+      });
+      if (devices.length) {
+        await this.notificationService.sendNotiToMultipleDevice({
+          token: devices.map((d) => d.fcmToken),
+          payloadData: { type: 'OVERDAY_PENALTY', rentId: rent.id },
+          title: 'ViVuBike — Phạt quá ngày',
+          body: `Quá ngày chưa trả xe: +${penaltyPoints.toLocaleString(
+            'vi-VN',
+          )} điểm phạt. Vui lòng trả xe tại trạm gần nhất.`,
+        });
+      }
+    } catch (error) {
+      this.logger.error(
+        `[overday-penalty-sweep] rent ${rent.id} notice failed: ${error?.message}`,
+      );
     }
   }
 

@@ -1,6 +1,28 @@
 export const MAX_RENT = 5;
 export const MIN_POINTS_TO_PAYMENT = 20000; // 20k VND
 
+/**
+ * Product rule (ticket-flow redesign 2026-10-02) — giờ mở khoá MỚI chỉ
+ * nằm trong khung 0:00 → RENTAL_END_HOUR (mặc định 22h, giờ VN). Chuyến
+ * ĐANG ĐI qua khung không bị ép kết thúc. Gate đọc env TỪNG request:
+ *   RENTAL_TIME_GATE  'on' (mặc định) | 'off' (tắt cho e2e/CI)
+ *   RENTAL_END_HOUR   giờ đóng khung thuê, default 22
+ */
+export const DEFAULT_RENTAL_END_HOUR = 22;
+
+/**
+ * Helper thuần cho gate giờ thuê (unit-tested). Cửa sổ luôn mở từ 0:00,
+ * đóng tại `endHour`: cho phép khi hourVN < endHour. endHour = 0/24 nghĩa
+ * là mở cả ngày; giờ ngoài 0..23 được chuẩn hoá (span "0h→2h" vẫn đúng:
+ * chỉ 0..1 được thuê, 22/23 bị chặn).
+ */
+export function isWithinRentalHours(hourVN: number, endHour: number): boolean {
+  const end = ((Math.trunc(endHour) % 24) + 24) % 24;
+  if (end === 0) return true; // cửa sổ cả ngày
+  const hour = ((Math.trunc(hourVN) % 24) + 24) % 24;
+  return hour < end;
+}
+
 // Roadmap 2.4 — thưởng giới thiệu cho referrer khi người được giới thiệu
 // hoàn thành chuyến đi COMPLETED đầu tiên. Điểm thường (spendable ngay) —
 // product có thể đổi sang promotionPoints sau.

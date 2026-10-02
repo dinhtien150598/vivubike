@@ -1,4 +1,5 @@
 import * as bcrypt from 'bcrypt';
+import { Queue } from 'bullmq';
 import { Pool } from 'pg';
 
 /**
@@ -22,10 +23,14 @@ process.env.TZ = 'UTC';
 
 /** BLOCK ticket price (seeded, src/modules/ticket/ticket.constant.ts). */
 export const BLOCK_PRICE = 50_000;
+/** DAY ticket price (seeded — same default as BLOCK). */
+export const DAY_PRICE = 50_000;
 /** MONTH ticket price (seeded). */
 export const MONTH_PRICE = 300_000;
 /** Referral reward points (src/modules/rent/rent.constant.ts). */
 export const REFERRAL_REWARD_POINTS = 50_000;
+/** Overday penalty (env OVERDAY_PENALTY_POINTS, default 15000). */
+export const OVERDAY_PENALTY_POINTS = 15_000;
 /** Default fixture wallet balance. */
 export const FIXTURE_POINTS = 500_000;
 /** Statuses as stored in the DB (enum columns are plain text). */
@@ -547,4 +552,42 @@ export async function completeTrip(
     );
   }
   return { rentId: unlock.id, end: endRes.body.data, unlock };
+}
+
+// ======== BullMQ (manual enqueue for sweeper specs) ========
+
+let tripMaintenanceQueue: Queue | null = null;
+
+function bullmqConnection() {
+  // Defaults mirror the local docker-compose (host port 6377 +
+  // --requirepass redispass). CI overrides REDIS_PORT=6379 and sets
+  // REDIS_PASSWORD='' (CI redis has no password) — '' maps to undefined.
+  const host = process.env.REDIS_HOST || 'localhost';
+  const port = Number(process.env.REDIS_PORT) || 6377;
+  const rawPassword = process.env.REDIS_PASSWORD;
+  const password =
+    rawPassword === undefined ? 'redispass' : rawPassword || undefined;
+  return { host, port, password };
+}
+
+/**
+ * Enqueue a one-off job on the app's trip-maintenance queue — the same
+ * BullMQ queue the running app's TripMaintenanceService worker consumes
+ * (maintenance worker handles 'overday-penalty-sweep' etc.). Sweeper
+ * specs use this to trigger a sweep on demand instead of waiting out
+ * the repeatable cadence (hourly).
+ */
+export async function enqueueTripJob(
+  name: string,
+  data: Record<string, unknown> = {},
+): Promise<void> {
+  if (!tripMaintenanceQueue) {
+    tripMaintenanceQueue = new Queue('trip-maintenance', {
+      connection: bullmqConnection(),
+    });
+  }
+  await tripMaintenanceQueue.add(name, data, {
+    removeOnComplete: true,
+    attempts: 1,
+  });
 }

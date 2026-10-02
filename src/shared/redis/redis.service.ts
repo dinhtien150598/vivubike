@@ -48,6 +48,20 @@ export class RedisService {
     return await this.redisClient.ttl(key);
   }
 
+  /**
+   * SET key value EX ttl NX — true chỉ khi key VỪA được tạo (chưa tồn
+   * tại). Dùng làm throttle exactly-once (VD: cảnh báo OT 1 lần/rent —
+   * key ot-warn:{rentId} TTL 24h).
+   */
+  async setIfNotExists(
+    key: string,
+    value: string,
+    ttlSeconds: number,
+  ): Promise<boolean> {
+    const res = await this.redisClient.set(key, value, 'EX', ttlSeconds, 'NX');
+    return res === 'OK';
+  }
+
   // Round-trip liveness probe backing GET /health (app.controller).
   async ping(): Promise<string> {
     return this.redisClient.ping();

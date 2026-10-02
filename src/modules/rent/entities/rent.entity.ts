@@ -109,8 +109,13 @@ class Rent {
   })
   stationEnd: Station;
 
+  /**
+   * Ticket-flow redesign 2026-10-02 — nhiều chuyến có thể dùng CÙNG một
+   * pass (vé DAY/BLOCK/MONTH không còn tiêu thụ per-ride): ManyToOne +
+   * drop UNIQUE trên rent.ticketId (migration TicketMultiRide).
+   */
   @JoinColumn({ name: 'ticketId', referencedColumnName: 'id' })
-  @OneToOne(() => TicketUser, { onDelete: 'NO ACTION' })
+  @ManyToOne(() => TicketUser, { onDelete: 'NO ACTION' })
   ticket: TicketUser;
 
   @OneToOne(() => Rating, (r) => r.rent)

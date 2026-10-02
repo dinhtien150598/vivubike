@@ -218,3 +218,24 @@ Ghi chú:
 - Events nhận: `trip:state` `{rentId, status, stateRent, bicycleStatus}` (đang đi / tạm khóa) · `trip:ended` `{rentId, status: "COMPLETED", totalPoints}` (kết thúc / hủy / admin force-end).
 - Polling HTTP vẫn hỗ trợ song song.
 - Đã biết: emit từ process worker cần Redis adapter để tới client đang nối vào process api (deferred — single-process hiện tại không ảnh hưởng).
+
+## 12. Vé đa chuyến (ticket-flow redesign 2026-10-02)
+
+Cả 3 loại vé đều là **pass dùng KHÔNG GIỚI HẠN số chuyến** trong cửa sổ hiệu lực: quét mã → mở 1 xe → đi → trả tại trạm → khóa → mở tiếp xe KHÁC cùng pass, không trừ thêm điểm per-ride. `UNIQUE` cũ trên `rent.ticketId` đã drop — nhiều chuyến cùng treo vào một pass.
+
+| Vé | Cửa sổ hiệu lực | Kích hoạt | Trả tiền lúc |
+|---|---|---|---|
+| **DAY** | Đến **cuối ngày hôm nay** (23:59:59 giờ VN) | Ngay khi mua (`status USED`) | Lúc mua (bill `BUY_TICKET_DAY` âm) |
+| **BLOCK** (theo ca) | **4 giờ kể từ unlock đầu tiên** | Tại **unlock đầu tiên** | Lúc kích hoạt (bill `BUY_TICKET_BLOCK` lúc unlock, đã gồm coupon nếu có) |
+| **MONTH** | 30 ngày kể từ lúc mua | Ngay khi mua | Lúc mua (bill `BUY_TICKET_MONTH` âm) |
+
+- `POST /ticket/buy {ticketType: "BLOCK"}`: chỉ "đặt" vé chưa kích hoạt (`status USED`, `startTime`/`endTime` null) — **không trừ điểm, không tạo bill**. Mua DAY/MONTH trừ điểm ngay như cũ.
+- Unlock: `ticketType` DAY/MONTH yêu cầu pass đang hiệu lực của đúng loại — không có → 400 kèm hướng dẫn mua. BLOCK không có pass hiệu lực → tự **kích hoạt** (dùng vé đã đặt trước hoặc tạo mới) và trừ điểm tại đó; các unlock tiếp theo trong cửa sổ → dùng lại pass, miễn phí.
+- Kết thúc chuyến (end/manual-end/sweep) **không đụng vào cửa sổ pass** — `endTime` của `ticket_user` là cửa sổ hiệu lực, thời gian từng chuyến nằm trên `rent.startTime`/`returnTime`.
+- **Bill `PAY_RENT` của chuyến dùng pass: `ticket_price = 0`** (tiền vé nằm trên bill mua/kích hoạt); chỉ cộng overtime nếu có. Chuyến kích hoạt vé BLOCK mang `ticket_price` = giá đã trả.
+- **OT per-ride giữ nguyên** cho cả 3 loại: chuyến quá 50 phút (`minutesForOriginalPrice`) tính `ceil(phút quá / 5) × overTimePrice`. MONTH vẫn miễn phí phần trong hạn.
+- **Huỷ chuyến PENDING_RENT**: DAY/MONTH — không hoàn, pass giữ nguyên. BLOCK — chỉ hoàn `paidPrice` + huỷ pass khi chuyến này là người dùng duy nhất của pass (là lần kích hoạt vừa trừ tiền); chuyến chia sẻ pass → hoàn 0, pass nguyên vẹn.
+- **Cảnh báo deadline (FCM)**: 2 job BullMQ — trước deadline **15 phút** ("Còn 15 phút nữa là hết thời gian vé / trạm đóng cửa…") và **5 phút** ("Còn 5 phút — hãy trả xe ngay tại trạm gần nhất."). Deadline = **min(giờ đóng cửa trạm hôm nay, endTime của pass)**; fallback = `startTime + minutesForOriginalPrice` khi không tính được. Chuyến kết thúc/huỷ sẽ gỡ cả 2 job.
+- **Phạt quá ngày**: rent ACTIVE/TEMPORARY đã qua deadline mà chưa trả → sweeper hằng ngày trừ **+15.000 điểm** (env `OVERDAY_PENALTY_POINTS`) — bill `OVERDAY_PENALTY` điểm âm, ví có thể âm (chặn unlock qua debt gate), FCM "Quá ngày chưa trả xe". Exactly-once theo (rent, ngày). **Không tự kết thúc chuyến.**
+- **Gate giờ thuê mới**: unlock chỉ nhận trong khung **0:00 → 22:00** giờ VN (`RENTAL_END_HOUR`, mặc định 22; `RENTAL_TIME_GATE=off` để tắt cho e2e/CI). Ngoài khung → 400 `rent.outsideHours`. Chuyến ĐANG ĐI qua 22h **không bị ép kết thúc**, OT vẫn tính per-ride.
+- **Cảnh báo OT sắp không đủ điểm (FCM, dự tính)**: khi telemetry ghi nhận chuyến đang ở OT mà điểm user không đủ chi trả dự tính (`ceil(phút quá/5) × overTimePrice`) → FCM nhắc trả xe/nạp điểm. Tối đa **1 lần/rent/24h** (Redis throttle). Đây là cảnh báo dự tính, **không phải hóa đơn** — bill chỉ ghi ở endRent.

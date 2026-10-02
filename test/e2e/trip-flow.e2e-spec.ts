@@ -155,7 +155,7 @@ describe('trip flow e2e', () => {
     expect(Number(bill[0].debtPoint)).toBe(0);
   });
 
-  it('second trip for the same user completes as well', async () => {
+  it('second trip reuses the BLOCK pass — one charge, two rents', async () => {
     const unlock = await unlockToPendingRent(user.token, bike.bicycleId);
     expect(unlock.status).toBe('PENDING_RENT');
 
@@ -174,11 +174,29 @@ describe('trip flow e2e', () => {
     expect(isOk(endRes)).toBe(true);
     expect(endRes.body.data.status).toBe('COMPLETED');
 
-    // two BLOCK charges total
+    // Multi-ride pass (redesign 2026-10-02): chuyến #2 dùng lại pass
+    // BLOCK được kích hoạt ở chuyến #1 — CHỊU MỘT lần trừ, lượt hai miễn phí.
     const wallet = await query('SELECT points FROM "user" WHERE id = $1', [
       user.id,
     ]);
-    expect(Number(wallet[0].points)).toBe(500_000 - 2 * BLOCK_PRICE);
+    expect(Number(wallet[0].points)).toBe(500_000 - BLOCK_PRICE);
+
+    const completedRents = await query(
+      'SELECT id, "ticketId", points FROM rent WHERE "userId" = $1 AND status = \'COMPLETED\' ORDER BY id',
+      [user.id],
+    );
+    expect(completedRents.length).toBe(2);
+    // cả hai chuyến treo vào CÙNG một pass (unique trên rent.ticketId đã drop)
+    expect(completedRents[1].ticketId).toBe(completedRents[0].ticketId);
+    // chuyến pass: trong hạn miễn phí → 0 điểm
+    expect(Number(completedRents[1].points)).toBe(0);
+
+    const bill2 = await query(
+      'SELECT ticket_price, points, amount FROM bill WHERE "rentId" = $1 AND action = \'PAY_RENT\'',
+      [completedRents[1].id],
+    );
+    expect(Number(bill2[0].ticket_price)).toBe(0);
+    expect(Number(bill2[0].points)).toBe(0);
 
     const completed = await query(
       'SELECT count(*)::int AS n FROM rent WHERE "userId" = $1 AND status = \'COMPLETED\'',

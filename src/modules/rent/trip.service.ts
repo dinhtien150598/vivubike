@@ -47,12 +47,14 @@ import * as timezone from 'dayjs/plugin/timezone';
 import * as utc from 'dayjs/plugin/utc';
 import { pick, trim } from 'lodash';
 import { I18nService } from 'nestjs-i18n';
-import { EntityManager, In, Repository } from 'typeorm';
+import { EntityManager, In, Not, Repository } from 'typeorm';
 import { getMessaging } from 'firebase-admin/messaging';
 import { LockCommandService } from '@shared/lock-command/lock-command.service';
 import { SocketGateway } from '@shared/socket/socket.gateway';
+import { RedisService } from '@shared/redis/redis.service';
 import {
-  JOB_WARNING_END_RENT,
+  JOB_WARNING_END_RENT_15,
+  JOB_WARNING_END_RENT_5,
   QUEUE_TRIP_JOBS,
 } from '@shared/queue/queue.constants';
 import { QueueService } from '@shared/queue/queue.service';
@@ -64,6 +66,8 @@ import Reservation, { ReservationStatus } from './entities/reservation.entity';
 import { RentTrace } from './entities/rent-trace.entity';
 import Rent from './entities/rent.entity';
 import {
+  DEFAULT_RENTAL_END_HOUR,
+  isWithinRentalHours,
   MIN_POINTS_TO_PAYMENT,
   PaymentStatus,
   REFERRAL_REWARD_POINTS,
@@ -79,6 +83,52 @@ import { TripStateService } from './trip-state.service';
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
+
+/**
+ * Ticket-flow redesign 2026-10-02 — deadline trả xe của một chuyến =
+ * min(giờ đóng cửa trạm HÔM NAY theo giờ VN — cùng quy ước mốc ngày với
+ * calculateJourney/checkRentalTime, endTime của vé pass nếu có).
+ * Không tính được mốc nào (closeTime thiếu/không parse được VÀ pass
+ * không có endTime) → fallback = startTime + minutesForOriginalPrice.
+ * Dùng chung cho job cảnh báo 15'/5' và sweep phạt quá ngày.
+ */
+export function computeRentDeadline(rent: {
+  startTime: Date;
+  stationStart?: Station | null;
+  ticket?: TicketUser | null;
+}): dayjs.Dayjs {
+  const candidates: dayjs.Dayjs[] = [];
+
+  const closeTime = rent.stationStart?.closeTime?.trim();
+  const parsed = closeTime ? /^(\d{1,2}):(\d{2})$/.exec(closeTime) : null;
+  if (parsed) {
+    const hour = Number(parsed[1]);
+    const minute = Number(parsed[2]);
+    if (hour <= 23 && minute <= 59) {
+      // giờ đóng cửa của NGÀY VN HIỆN TẠI — neo (now + 7h) về đầu ngày,
+      // không dùng startOf('day') − 7h (sai ngày trong khung 00–07h VN)
+      candidates.push(
+        dayjs()
+          .add(7, 'hour')
+          .startOf('day')
+          .subtract(7, 'hour')
+          .add(hour, 'hour')
+          .add(minute, 'minute'),
+      );
+    }
+  }
+
+  if (rent.ticket?.endTime) {
+    candidates.push(dayjs(rent.ticket.endTime));
+  }
+
+  if (candidates.length) {
+    return candidates.reduce((min, cur) => (cur.isBefore(min) ? cur : min));
+  }
+
+  const minutes = rent.ticket?.ticket?.minutesForOriginalPrice ?? 0;
+  return dayjs(rent.startTime || undefined).add(minutes, 'minute');
+}
 
 /**
  * Owns the ENTIRE trip lifecycle: start rent (unlock), temporary unlock,
@@ -117,6 +167,7 @@ export class TripService {
     private readonly lockCommandService: LockCommandService,
     private readonly reservationService: ReservationService,
     private readonly socketGateway: SocketGateway,
+    private readonly redisService: RedisService,
     @Inject(RABBITMQ_CLIENT)
     private client: ClientProxy,
   ) {}
@@ -266,6 +317,25 @@ export class TripService {
     user: User,
     lang: string,
   ) {
+    // Product rule (redesign 2026-10-02) — gate giờ thuê MỚI: chỉ mở
+    // khóa trong khung 0:00 → RENTAL_END_HOUR (default 22h giờ VN).
+    // Đứng TRƯỚC mọi check khác (trước cả gate nợ). Chuyến ĐANG ĐI qua
+    // khung KHÔNG bị ép kết thúc — gate chỉ chặn unlock mới. Env đọc
+    // TỪNG request (không cache lúc import); RENTAL_TIME_GATE=off để
+    // tắt (e2e/CI chạy mọi giờ trong ngày).
+    const rentalGateOn =
+      (process.env.RENTAL_TIME_GATE ?? 'on').toLowerCase() !== 'off';
+    if (rentalGateOn) {
+      const endHour =
+        Number(process.env.RENTAL_END_HOUR) || DEFAULT_RENTAL_END_HOUR;
+      const hourVN = dayjs().add(7, 'hour').hour();
+      if (!isWithinRentalHours(hourVN, endHour)) {
+        throw new BadRequestException(
+          await this.i18n.t('rent.outsideHours', { lang }),
+        );
+      }
+    }
+
     const getUser = await getRepository(User).findOne({
       where: { id: user.id },
     });
@@ -361,23 +431,21 @@ export class TripService {
     }
 
     let ticketUser: TicketUser;
-    // Task 2.6 — MONTH gắn rent vào pass đang hiệu lực (không tạo
-    // TicketUser mới, không trừ điểm per-ride); cờ để các bước sau bỏ qua
-    // việc kích hoạt vé và bỏ qua ticket_price trên bill PAY_RENT.
-    let monthPass = false;
-    // Nếu vé ngày => check tồn tại vé ngày user
-    if (ticketType === TicketType.DAY) {
-      ticketUser = await this.ticketService.findTicketDayUser(user);
-      if (!ticketUser) {
-        const message: string = await this.i18n.t('ticket.notFoundTicketDay', {
-          lang,
-        });
-        throw new BadRequestException(message);
-      }
-    } else if (ticketType === TicketType.MONTH) {
-      // Vé tháng => tìm pass còn hiệu lực (status USED, endTime > now)
-      const activeMonthPass = await this.ticketService.findActiveMonthPass(
+    // Ticket-flow redesign 2026-10-02 — CẢ 3 loại vé đều là pass dùng
+    // không giới hạn số chuyến trong cửa sổ hiệu lực:
+    //  - MONTH/DAY: gắn rent vào pass ĐANG HIỆU LỰC của đúng loại; pass
+    //    đã trả lúc mua nên unlock KHÔNG trừ thêm điểm. Không có pass →
+    //    400 hướng dẫn mua.
+    //  - BLOCK: có pass đang hiệu lực → dùng lại (không trừ, không tạo
+    //    TicketUser mới); chưa có → KÍCH HOẠT tại chính unlock này
+    //    (claim vé đã mua hoặc tạo mới) + trừ điểm + bill
+    //    BUY_TICKET_BLOCK — đường coupon vẫn áp dụng lúc activation.
+    let passReuse = false; // gắn pass có sẵn — PAY_RENT ticket_price = 0
+    let blockActivation = false; // unlock này trả tiền kích hoạt vé BLOCK
+    if (ticketType === TicketType.MONTH) {
+      const activeMonthPass = await this.ticketService.findActivePass(
         getUser.id,
+        TicketType.MONTH,
       );
       if (!activeMonthPass) {
         const message: string = await this.i18n.t('ticket.notFoundMonthPass', {
@@ -386,7 +454,32 @@ export class TripService {
         throw new BadRequestException(message);
       }
       ticketUser = activeMonthPass;
-      monthPass = true;
+      passReuse = true;
+    } else if (ticketType === TicketType.DAY) {
+      const activeDayPass = await this.ticketService.findActivePass(
+        getUser.id,
+        TicketType.DAY,
+      );
+      if (!activeDayPass) {
+        const message: string = await this.i18n.t('ticket.notFoundTicketDay', {
+          lang,
+        });
+        throw new BadRequestException(message);
+      }
+      ticketUser = activeDayPass;
+      passReuse = true;
+    } else if (ticketType === TicketType.BLOCK) {
+      const activeBlockPass = await this.ticketService.findActivePass(
+        getUser.id,
+        TicketType.BLOCK,
+      );
+      if (activeBlockPass) {
+        ticketUser = activeBlockPass;
+        passReuse = true;
+      } else {
+        // kích hoạt tại unlock đầu tiên — resolve trong transaction dưới
+        blockActivation = true;
+      }
     }
 
     // Gate nợ chạy TRƯỚC các check IoT: user còn nợ phải thanh toán
@@ -438,10 +531,10 @@ export class TripService {
 
     const uPoint = getUser.points;
     {
-      if (
-        getUser.points < MIN_POINTS_TO_PAYMENT &&
-        ticketType === TicketType.BLOCK
-      ) {
+      // Gate điểm chỉ áp cho lần unlock CÓ trừ tiền (kích hoạt vé
+      // BLOCK). Unlock dùng lại pass đang hiệu lực không trừ điểm —
+      // không chặn (ngữ nghĩa như vé MONTH).
+      if (blockActivation && getUser.points < MIN_POINTS_TO_PAYMENT) {
         const pointRecharge = MIN_POINTS_TO_PAYMENT - getUser.points;
         const message: string = await this.i18n.t('rent.notEnoughPayment', {
           lang,
@@ -654,23 +747,21 @@ export class TripService {
             }
           }
 
-          //  tạo vé BLOCK cho user nếu chưa có vé ngày
-          // Task 2.6 — vé tháng KHÔNG đi qua useTicketUser: pass đã kích
-          // hoạt từ lúc mua (status USED + cửa sổ 30 ngày), ghi đè
-          // startTime/status ở đây sẽ phá cửa sổ hiệu lực của pass.
-          if (!monthPass) {
-            ticketUser = await this.ticketService.useTicketUser(
-              ticketUser,
+          // Ticket-flow redesign 2026-10-02 — chỉ lần KÍCH HOẠT vé BLOCK
+          // mới tạo/điền TicketUser tại đây (claim vé đã mua hoặc tạo
+          // mới + bill BUY_TICKET_BLOCK). Unlock dùng lại pass đang hiệu
+          // lực (MONTH/DAY/BLOCK) KHÔNG đụng vào pass — không trừ, không
+          // tạo mới.
+          if (blockActivation) {
+            ticketUser = await this.ticketService.activateBlockPass(
               getUser,
               transactionManager,
               redeemedCoupon ? finalPrice : undefined,
             );
-          }
-          if (ticketType === TicketType.BLOCK) {
-            // update điểm user nếu là vé ngày (BLOCK)
-            const ticket = ticketUser.ticket;
             // Task 2.1 — charge the coupon-discounted price when redeemed
-            const ticketPoint = redeemedCoupon ? finalPrice : ticket.price;
+            const ticketPoint = redeemedCoupon
+              ? finalPrice
+              : ticketUser.ticket.price;
             // lock + atomic deduction (the old read happened far outside the tx)
             await this.walletService.lockWallet(transactionManager, getUser.id);
             await this.walletService.adjust(transactionManager, getUser.id, {
@@ -701,9 +792,11 @@ export class TripService {
           const nBill = new Bill();
           // Task 2.1 — with a redeemed coupon the trip base is the
           // discounted price actually charged (endRent totals build on it)
-          // Task 2.6 — chuyến vé tháng: phần trong hạn MIỄN PHÍ nên
-          // ticket_price = 0; endRent chỉ cộng overtime vào bill này.
-          nBill.ticket_price = monthPass
+          // Ticket-flow redesign 2026-10-02 — chuyến dùng lại pass đang
+          // hiệu lực (MONTH/DAY/BLOCK): phần trong hạn MIỄN PHÍ nên
+          // ticket_price = 0 (tiền vé nằm trên bill mua/kích hoạt pass);
+          // endRent chỉ cộng overtime vào bill này.
+          nBill.ticket_price = passReuse
             ? 0
             : redeemedCoupon
               ? finalPrice
@@ -779,15 +872,15 @@ export class TripService {
         IMEI: lock.IMEI,
       });
 
-      // queue schedule end rent
-      const minuteRent = nRent.ticket.ticket.minutesForOriginalPrice;
-      const sheduleTime = dayjs(nRent.startTime)
-        .add(minuteRent - 10, 'minute')
-        .toDate();
+      // Ticket-flow redesign 2026-10-02 — queue 2 cảnh báo 15'/5' trước
+      // deadline chuyến: deadline = min(giờ đóng cửa trạm hôm nay,
+      // endTime cửa sổ của vé pass), fallback startTime +
+      // minutesForOriginalPrice (xem computeRentDeadline).
+      const deadline = computeRentDeadline(nRent);
       this.client.emit('schedule_warning_end_rent', {
         userId: getUser.id,
         rentId: nRent.id,
-        sheduleTime: sheduleTime,
+        deadline: deadline.toISOString(),
       });
 
       const pickData = pick(nRent, [
@@ -1476,6 +1569,9 @@ export class TripService {
         totalPoints: (payRentBill?.ticket_price ?? 0) + overTimePrice,
       });
 
+      // chuyến đã đóng — gỡ cả 2 job cảnh báo 15'/5' (best-effort)
+      await this.cancelWarningJobs(rent.id);
+
       // Roadmap 2.4 — thưởng giới thiệu khi đây là chuyến COMPLETED đầu
       // tiên của user. Chạy SAU khi tx tiền chuyến đi đã commit; lỗi
       // thưởng không được làm hỏng response endRent đã thành công.
@@ -1720,6 +1816,9 @@ export class TripService {
       totalPoints: (manualPayRentBill?.ticket_price ?? 0) + overTimePrice,
     });
 
+    // chuyến đã đóng — gỡ cả 2 job cảnh báo 15'/5' (best-effort)
+    await this.cancelWarningJobs(rentId);
+
     return result;
   }
 
@@ -1937,6 +2036,9 @@ export class TripService {
       totalPoints: (systemPayRentBill?.ticket_price ?? 0) + overTimePrice,
     });
 
+    // chuyến đã đóng — gỡ cả 2 job cảnh báo 15'/5' (best-effort)
+    await this.cancelWarningJobs(rentId);
+
     return true;
   }
 
@@ -2054,6 +2156,9 @@ export class TripService {
             totalPoints: 0,
           });
 
+          // chuyến đã đóng — gỡ cả 2 job cảnh báo 15'/5' (best-effort)
+          await this.cancelWarningJobs(rent.id);
+
           return true;
         }
       } else {
@@ -2073,9 +2178,19 @@ export class TripService {
 
   /**
    * Shared money body of cancelPendingRent (user path) and
-   * systemCancelPendingRent (Phase-1 sweeper): refund the ticket price
-   * with a CANCEL_PENDING_RENT bill, rent → CANCELLED, guarded bicycle
-   * PENDING_RENT → LOCKED, DAY ticket reset / BLOCK ticket cancelled.
+   * systemCancelPendingRent (Phase-1 sweeper): refund with a
+   * CANCEL_PENDING_RENT bill, rent → CANCELLED, guarded bicycle
+   * PENDING_RENT → LOCKED.
+   *
+   * Refund rules dưới model pass đa chuyến (redesign 2026-10-02):
+   *  - DAY/MONTH: KHÔNG hoàn điểm và KHÔNG đụng vào pass — pass còn
+   *    hiệu lực dùng tiếp được (reset NOT_USED kiểu cũ sẽ phá cửa sổ
+   *    của vé ngày vừa mua).
+   *  - BLOCK: chỉ hoàn paidPrice + huỷ pass khi chuyến này là người
+   *    dùng DUY NHẤT của pass (tức nó là lần kích hoạt vừa trừ tiền và
+   *    chưa có chuyến nào khác gắn vào pass). Chuyến chia sẻ pass với
+   *    các chuyến khác → hoàn 0, pass giữ nguyên — nếu không sẽ tạo
+   *    vòng unlock → cancel → hoàn tiền vô hạn trên một pass đang chạy.
    * `reason` is bookkeeping only — it never changes the amounts.
    */
   private async cancelPendingTx(
@@ -2086,15 +2201,21 @@ export class TripService {
     const ticketUser = rent.ticket;
     const gUser = rent.user;
 
-    // Refund rules (money-leak fix):
-    //  - BLOCK: hoàn đúng số điểm ĐÃ TRỪ khi unlock (ticketUser.paidPrice
-    //    — đã trừ coupon giảm giá), không hoàn theo giá niêm yết.
-    //  - DAY: KHÔNG hoàn điểm — vé được trả lại NOT_USED (giá trị đầy đủ
-    //    vẫn thuộc về user). Code cũ hoàn ticket.price cho cả DAY, tạo
-    //    vòng lặp mua-vé → unlock → cancel để ấn điểm vô hạn.
     let refundAmount = 0;
+    let cancelBlockPass = false;
     if (ticketUser.ticket.type === TicketType.BLOCK) {
-      refundAmount = Number(ticketUser.paidPrice ?? ticketUser.ticket.price);
+      const liveOthers = await transactionManager.getRepository(Rent).count({
+        where: {
+          ticketId: ticketUser.id,
+          id: Not(rent.id),
+          status: Not(RentStatus.CANCELLED),
+        },
+      });
+      if (liveOthers === 0) {
+        cancelBlockPass = true;
+        // hoàn đúng số điểm ĐÃ TRỪ lúc kích hoạt (đã trừ coupon nếu có)
+        refundAmount = Number(ticketUser.paidPrice ?? ticketUser.ticket.price);
+      }
     }
 
     const nBill = new Bill();
@@ -2137,15 +2258,9 @@ export class TripService {
       });
     }
 
-    // update ticket user
-    if (ticketUser.ticket.type === TicketType.DAY) {
-      ticketUser.status = TicketStatus.NOT_USED;
-      ticketUser.startTime = null;
-      ticketUser.endTime = null;
-      await transactionManager.getRepository(TicketUser).save(ticketUser);
-    }
-
-    if (ticketUser.ticket.type === TicketType.BLOCK) {
+    // update ticket user — chỉ huỷ pass BLOCK khi đây là lần kích hoạt
+    // duy nhất; DAY/MONTH pass giữ nguyên (còn giá trị sử dụng)
+    if (cancelBlockPass) {
       ticketUser.status = TicketStatus.CANCELLED;
       await transactionManager.getRepository(TicketUser).save(ticketUser);
     }
@@ -2218,6 +2333,9 @@ export class TripService {
       totalPoints: 0,
     });
 
+    // chuyến đã đóng — gỡ cả 2 job cảnh báo 15'/5' (best-effort)
+    await this.cancelWarningJobs(rent.id);
+
     // refund notification to the user's devices (same pattern as the
     // other automatic trip notifications)
     const userDevice = rent.user?.devices ?? [];
@@ -2235,74 +2353,89 @@ export class TripService {
 
   // =======  QUEUE =======
   /**
-   * Task 1.6 — warning-end-rent moved from the in-memory JobRegister
-   * cron to a BullMQ delayed job on QUEUE_TRIP_JOBS: it survives
-   * restarts and single-instance is no longer required. Dedupe comes
-   * from the stable jobId (one warning per rent); the processor
-   * (processWarningEndRent) re-checks the rent status at fire time, so
-   * an ended trip never warns even if the job was not removed.
+   * Ticket-flow redesign 2026-10-02 — hai job cảnh báo trước deadline
+   * chuyến (thay job "startTime + minutesForOriginalPrice − 10" cũ):
+   *   warning-end-rent-15 (delay = deadline − 15')
+   *   warning-end-rent-5  (delay = deadline − 5')
+   * Deadline tính bởi computeRentDeadline (min(giờ đóng cửa trạm hôm
+   * nay, endTime vé pass); fallback startTime + minutesForOriginalPrice)
+   * và truyền vào qua RMQ event 'schedule_warning_end_rent'. Dedupe qua
+   * jobId ổn định (một job mỗi loại mỗi rent); processor re-check
+   * trạng thái rent lúc fire nên chuyến đã kết thúc sẽ im lặng.
    */
   async scheduleWarningEndRent(
     userId: number,
-    sheduleTime: string,
+    deadlineIso: string,
     rentId: number,
   ) {
-    const delay = Math.max(dayjs(sheduleTime).diff(dayjs(), 'millisecond'), 0);
-    await this.queueService.addJob(
-      QUEUE_TRIP_JOBS,
-      JOB_WARNING_END_RENT,
-      { userId, rentId },
+    const deadline = dayjs(deadlineIso);
+    const warnings = [
       {
-        delay,
-        jobId: `warning-end-rent-${rentId}`,
-        removeOnComplete: true,
-        attempts: 3,
-        backoff: { type: 'exponential', delay: 30_000 },
+        name: JOB_WARNING_END_RENT_15,
+        minutes: 15,
+        jobId: `warning-end-rent-15-${rentId}`,
       },
-    );
+      {
+        name: JOB_WARNING_END_RENT_5,
+        minutes: 5,
+        jobId: `warning-end-rent-5-${rentId}`,
+      },
+    ];
 
-    return;
-  }
-
-  /**
-   * Task 1.6 — stop helper. The queued job's processor re-checks the
-   * rent status at fire time (same guard as before), so expiry is
-   * implicit; removing the waiting job is only best-effort.
-   */
-  async stopScheduleWarningEndRent(
-    jobName: string,
-    userId: number,
-    rentId: number,
-  ) {
-    const rent = await this.rentRepository.findOne({
-      where: { id: rentId },
-    });
-    if (
-      !rent ||
-      rent.status === RentStatus.COMPLETED ||
-      rent.status === RentStatus.CANCELLED ||
-      rent.status === RentStatus.REFUND
-    ) {
-      return;
-    }
-
-    try {
-      await this.queueService
-        .getQueue(QUEUE_TRIP_JOBS)
-        .remove(`warning-end-rent-${rentId}`);
-    } catch (error) {
-      this.logger.warn(
-        `[stopScheduleWarningEndRent] remove warning job for rent ${rentId} failed: ${error?.message}`,
+    for (const warning of warnings) {
+      const delay = Math.max(
+        deadline
+          .subtract(warning.minutes, 'minute')
+          .diff(dayjs(), 'millisecond'),
+        0,
+      );
+      await this.queueService.addJob(
+        QUEUE_TRIP_JOBS,
+        warning.name,
+        { userId, rentId },
+        {
+          delay,
+          jobId: warning.jobId,
+          removeOnComplete: true,
+          attempts: 3,
+          backoff: { type: 'exponential', delay: 30_000 },
+        },
       );
     }
   }
 
   /**
-   * BullMQ processor entry for JOB_WARNING_END_RENT
-   * (TripMaintenanceService worker). Same guard as the old cron body:
-   * a trip that already ended (COMPLETED/CANCELLED/REFUND) is silent.
+   * Gỡ CẢ HAI job cảnh báo 15'/5' của một rent — gọi sau khi chuyến kết
+   * thúc (endRent / manualEnd / systemEndOvertime / cancel). Best-effort:
+   * job có thể đã fire hoặc hoàn tất — lỗi remove chỉ log; processor
+   * vẫn tự re-check trạng thái rent lúc fire nên không bao giờ cảnh báo
+   * nhầm chuyến đã đóng.
    */
-  async processWarningEndRent(userId: number, rentId: number): Promise<void> {
+  async cancelWarningJobs(rentId: number): Promise<void> {
+    for (const jobId of [
+      `warning-end-rent-15-${rentId}`,
+      `warning-end-rent-5-${rentId}`,
+    ]) {
+      try {
+        await this.queueService.getQueue(QUEUE_TRIP_JOBS).remove(jobId);
+      } catch (error) {
+        this.logger.warn(
+          `[cancelWarningJobs] remove ${jobId} failed: ${error?.message}`,
+        );
+      }
+    }
+  }
+
+  /**
+   * BullMQ processor entry cho JOB_WARNING_END_RENT_15 / _5
+   * (TripMaintenanceService worker). Chỉ cảnh báo khi chuyến vẫn đang
+   * mở — rent đã COMPLETED/CANCELLED/REFUND là im lặng.
+   */
+  async processWarningEndRent(
+    userId: number,
+    rentId: number,
+    minutesBefore: 15 | 5,
+  ): Promise<void> {
     const rent = await this.rentRepository.findOne({
       where: { id: rentId },
       relations: ['bicycle'],
@@ -2317,7 +2450,23 @@ export class TripService {
       return;
     }
 
-    await this.sendEndRentWarning(userId, rentId);
+    const user = await getRepository(User).findOne({
+      where: { id: userId },
+      relations: ['devices'],
+    });
+    if (!user?.devices?.length) return;
+
+    const body =
+      minutesBefore === 15
+        ? 'Còn 15 phút nữa là hết thời gian vé / trạm đóng cửa — vui lòng trả xe tại trạm gần nhất để tránh phí quá giờ.'
+        : 'Còn 5 phút — hãy trả xe ngay tại trạm gần nhất.';
+
+    await this.notificationService.sendNotiToMultipleDevice({
+      token: user.devices.map((i) => i.fcmToken),
+      payloadData: { type: 'END_RENT_WARNING', minutesBefore, rentId },
+      title: 'Cảnh báo chuyến đi',
+      body,
+    });
   }
 
   /**
@@ -2436,30 +2585,70 @@ export class TripService {
     }
   }
 
-  /** Exact FCM warning ported from the old JobRegister cron body. */
-  private async sendEndRentWarning(
-    userId: number,
-    rentId: number,
+  /**
+   * Rule 2 (redesign 2026-10-02) — cảnh báo "điểm sắp không đủ chi trả
+   * OT": gọi sau khi telemetry áp state. Nếu chuyến vẫn đang chạy và
+   * ĐANG trong overtime (tổng phút đi > minutesForOriginalPrice) → dự
+   * tính OT = ceil(phút OT / minutesForOverTimePrice) × overTimePrice;
+   * nếu điểm user không đủ chi trả dự tính → FCM nhắc trả xe/nạp điểm.
+   * ĐÂY LÀ CẢNH BÁO DỰ TÍNH, không phải hóa đơn — bill vẫn chỉ ghi ở
+   * endRent. Throttle exactly-once per rent bằng Redis key
+   * ot-warn:{rentId} NX EX 24h. Best-effort: mọi lỗi chỉ log, không
+   * được ảnh hưởng telemetry.
+   */
+  private async maybeWarnOvertimeShortfall(
+    rent: Rent,
+    currentStatus: RentStatus,
   ): Promise<void> {
-    const rent = await this.rentRepository.findOne({
-      where: { id: rentId },
-      relations: ['bicycle'],
-    });
-    if (!rent) return;
+    try {
+      if (
+        currentStatus !== RentStatus.ACTIVE &&
+        currentStatus !== RentStatus.TEMPORARY
+      ) {
+        return;
+      }
+      if (!rent.startTime) return;
 
-    const user = await getRepository(User).findOne({
-      where: { id: userId },
-      relations: ['devices'],
-    });
-    if (!user) return;
-
-    if (user.devices?.length) {
-      await this.notificationService.sendNotiToMultipleDevice({
-        token: user.devices.map((i) => i.fcmToken),
-        payloadData: {},
-        title: 'Cảnh báo chuyến đi',
-        body: `Cảnh báo chuyến đi xe: "${rent.bicycle.name}" sắp hết thời gian thuê vé, vui lòng kiểm tra lại thông tin chuyến đi. Nếu điểm không đủ, hãy nạp thêm điểm để tiếp tục sử dụng dịch vụ hoặc trả xe kịp thời để tránh nợ điểm. Xin cảm ơn!`,
+      const minutesGo = dayjs().diff(dayjs(rent.startTime), 'minute');
+      const ticketUser = await getRepository(TicketUser).findOne({
+        where: { id: rent.ticketId },
+        relations: ['ticket'],
       });
+      const ticket = ticketUser?.ticket;
+      const minutesFree = ticket?.minutesForOriginalPrice ?? 0;
+      if (minutesGo <= minutesFree) return;
+
+      const perStepMinutes = ticket?.minutesForOverTimePrice ?? 0;
+      const stepPrice = ticket?.overTimePrice ?? 0;
+      if (perStepMinutes <= 0 || stepPrice <= 0) return;
+
+      // cùng công thức làm tròn với calculateJourney
+      const projectedOvertime =
+        Math.ceil((minutesGo - minutesFree) / perStepMinutes) * stepPrice;
+      const user = rent.user; // đã load kèm devices trong applyTelemetryPacket
+      if (!user || user.points >= projectedOvertime) return;
+
+      // throttle: tối đa 1 cảnh báo / rent / 24h
+      const claimed = await this.redisService.setIfNotExists(
+        `ot-warn:${rent.id}`,
+        '1',
+        86_400,
+      );
+      if (!claimed) return;
+
+      if (user.devices?.length) {
+        await this.notificationService.sendNoticeToUser({
+          content:
+            'Điểm của bạn có thể không đủ trả phí quá giờ. Vui lòng trả xe hoặc nạp thêm điểm.',
+          title: 'Cảnh báo chuyến đi',
+          tokens: user.devices.map((i) => i.fcmToken),
+          user,
+        });
+      }
+    } catch (error) {
+      this.logger.warn(
+        `[ot-warn] rent ${rent.id} shortfall notice failed: ${error?.message}`,
+      );
     }
   }
 
@@ -2606,6 +2795,9 @@ export class TripService {
               },
             );
 
+            // Rule 2 — cảnh báo dự tính OT khi điểm sắp không đủ (1 lần/rent)
+            await this.maybeWarnOvertimeShortfall(rent, RentStatus.ACTIVE);
+
             // Task 3.4 — realtime state cho FE (thay polling). Emits are
             // best-effort; bicycleStatus mirrors what the packet means
             // for the bike: open lock on a rented bicycle = RENTAL.
@@ -2660,6 +2852,9 @@ export class TripService {
               },
             );
 
+            // Rule 2 — cảnh báo dự tính OT khi điểm sắp không đủ (1 lần/rent)
+            await this.maybeWarnOvertimeShortfall(rent, RentStatus.ACTIVE);
+
             // Task 3.4 — same realtime state push for the temporary-
             // unlock-opened path (bike rides again).
             this.emitTripSocket(rent.user.id, 'trip:state', {
@@ -2712,6 +2907,9 @@ export class TripService {
                 status: RentStatus.TEMPORARY,
               },
             );
+
+            // Rule 2 — cảnh báo dự tính OT khi điểm sắp không đủ (1 lần/rent)
+            await this.maybeWarnOvertimeShortfall(rent, RentStatus.TEMPORARY);
 
             // Task 3.4 — realtime state push: lock closed on a rented
             // bike = temporary hold (FE shows "ready to end trip").

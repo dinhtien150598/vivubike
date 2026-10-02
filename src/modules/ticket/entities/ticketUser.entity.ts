@@ -7,7 +7,7 @@ import {
   Index,
   JoinColumn,
   ManyToOne,
-  OneToOne,
+  OneToMany,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
@@ -60,8 +60,13 @@ class TicketUser {
   })
   ticket: Ticket;
 
-  @OneToOne(() => Rent, (rent) => rent.ticket, { onDelete: 'NO ACTION' })
-  rent: Rent;
+  /**
+   * Ticket-flow redesign 2026-10-02 — một pass dùng cho NHIỀU chuyến
+   * (unlimited unlocks trong cửa sổ hiệu lực): quan hệ Rent là 1-n
+   * (UNIQUE trên rent.ticketId đã drop trong migration TicketMultiRide).
+   */
+  @OneToMany(() => Rent, (rent) => rent.ticket)
+  rent: Rent[];
 }
 
 export default TicketUser;
