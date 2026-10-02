@@ -2,6 +2,7 @@ export enum BillAction {
   RECHARGE_POINT = 'RECHARGE_POINT', // Nạp điểm
   BUY_TICKET_DAY = 'BUY_TICKET_DAY', // Mua vé ngày
   BUY_TICKET_BLOCK = 'BUY_TICKET_BLOCK', // Mua vé block
+  BUY_TICKET_MONTH = 'BUY_TICKET_MONTH', // Task 2.6 — Mua vé tháng
   PAY_RENT = 'PAY_RENT', // Thuê xe
   SHARE_POINT = 'SHARE_POINT', // Chia sẻ điểm
   RECEIVE_POINT = 'RECEIVE_POINT', // Nhận điểm

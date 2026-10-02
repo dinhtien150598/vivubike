@@ -33,7 +33,11 @@ import { MyTicketDto } from './dto/my-ticket.dto';
 import { UpdateTicketDto } from './dto/update-ticket.dto';
 import Ticket from './entities/ticket.entity';
 import TicketUser from './entities/ticketUser.entity';
-import { TicketStatus, TicketType } from './ticket.constant';
+import {
+  MONTH_PASS_DURATION_DAYS,
+  TicketStatus,
+  TicketType,
+} from './ticket.constant';
 import * as utc from 'dayjs/plugin/utc';
 import * as timezone from 'dayjs/plugin/timezone';
 import { BIKE_DATABASE } from '@common/utils/common';
@@ -166,13 +170,28 @@ export class TicketService {
     return toList([data, total], page, limit);
   }
 
-  async buyTicketDay(
-    { quantity }: BuyTicketDto,
+  /**
+   * Task 2.6 — mua vé (trước đây là buyTicketDay chỉ phục vụ vé DAY).
+   *  - DAY: multiplicity như cũ — quantity vé NOT_USED, kích hoạt khi unlock.
+   *  - MONTH: chỉ mua quantity = 1, kích hoạt NGAY khi mua (status USED,
+   *    startTime = now, endTime = now + 30 ngày). Pass KHÔNG tiêu thụ
+   *    per-ride — startRent chỉ gắn rent vào pass đang hiệu lực.
+   */
+  async buyTicket(
+    { quantity, ticketType = TicketType.DAY }: BuyTicketDto,
     user: User,
     lang: string,
   ): Promise<TicketUser[]> {
+    if (ticketType === TicketType.MONTH && quantity > 1) {
+      const message: string = await this.i18n.t('ticket.monthQuantityOne', {
+        lang,
+      });
+
+      throw new BadRequestException(message);
+    }
+
     const ticket = await this.ticketRepository.findOne({
-      where: { type: TicketType.DAY },
+      where: { type: ticketType },
     });
 
     if (!ticket) {
@@ -201,7 +220,10 @@ export class TicketService {
         // Tạo hóa đơn thanh toán
         const nBill: Bill = new Bill();
         nBill.amount = -ticketPrice;
-        nBill.action = BillAction.BUY_TICKET_DAY;
+        nBill.action =
+          ticketType === TicketType.MONTH
+            ? BillAction.BUY_TICKET_MONTH
+            : BillAction.BUY_TICKET_DAY;
         nBill.type = BillType.BALANCE;
         nBill.user = getUser;
 
@@ -215,6 +237,18 @@ export class TicketService {
 
           nTicketUser.ticket = ticket;
           nTicketUser.user = user;
+
+          // Vé tháng kích hoạt ngay khi mua — mốc hết hạn 30 ngày.
+          // paidPrice để null: giá mua nằm trên Bill BUY_TICKET_MONTH,
+          // không phải lần trừ per-rent (cùng ngữ nghĩa vé DAY mua trước).
+          if (ticketType === TicketType.MONTH) {
+            const now = dayjs();
+            nTicketUser.status = TicketStatus.USED;
+            nTicketUser.startTime = now.toDate();
+            nTicketUser.endTime = now
+              .add(MONTH_PASS_DURATION_DAYS, 'day')
+              .toDate();
+          }
 
           return nTicketUser;
         });
@@ -236,6 +270,26 @@ export class TicketService {
           throw new BadRequestException(message);
         }
       });
+  }
+
+  /**
+   * Task 2.6 — vé tháng đang hiệu lực của user: TicketUser type MONTH,
+   * status USED, endTime (mốc 30 ngày kể từ lúc mua) chưa qua. Nếu user
+   * có nhiều pass còn hạn thì ưu tiên pass xa hạn nhất (endTime DESC).
+   * Không tiêu thụ pass này — startRent chỉ gắn rent vào nó.
+   */
+  async findActiveMonthPass(userId: number): Promise<TicketUser | null> {
+    return this.ticketUserRepository
+      .createQueryBuilder('ticketUser')
+      .leftJoinAndSelect('ticketUser.ticket', 'ticket')
+      .andWhere('ticket.type = :tType', { tType: TicketType.MONTH })
+      .andWhere('ticketUser.userId = :uId', { uId: userId })
+      .andWhere('ticketUser.status = :tuStatus', {
+        tuStatus: TicketStatus.USED,
+      })
+      .andWhere('ticketUser.endTime > :now', { now: dayjs().toDate() })
+      .orderBy('ticketUser.endTime', 'DESC')
+      .getOne();
   }
 
   async useTicket(
@@ -302,6 +356,15 @@ export class TicketService {
   }
 
   async setEndTime(ticketUser: TicketUser, transactionManager: EntityManager) {
+    // Task 2.6 — vé tháng KHÔNG set endTime khi kết thúc chuyến đi:
+    // endTime của pass là mốc hết hạn 30 ngày kể từ lúc mua, ghi đè sẽ
+    // cắt ngắn cửa sổ hiệu lực của pass. Overtime vẫn được tính riêng
+    // trong endRent (calculateJourney). Chặn ở đây để mọi đường kết thúc
+    // chuyến (endRent / manualEndRent / systemEndOvertime) đều an toàn.
+    if (ticketUser?.ticket?.type === TicketType.MONTH) {
+      return;
+    }
+
     const timeNow = dayjs().toDate();
 
     return transactionManager.getRepository(TicketUser).update(

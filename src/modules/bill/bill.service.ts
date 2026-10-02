@@ -254,6 +254,7 @@ export class BillService {
           : [
               BillAction.RECHARGE_POINT,
               BillAction.BUY_TICKET_DAY,
+              BillAction.BUY_TICKET_MONTH, // Task 2.6
               BillAction.PAY_RENT,
               BillAction.SHARE_POINT,
               BillAction.RECEIVE_POINT,

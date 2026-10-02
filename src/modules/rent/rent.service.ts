@@ -120,7 +120,9 @@ export class RentService {
       totalMinutesGo: minuteRentGo,
       totalMinutesAllow: minuteRemainingTicket,
       firstOT: minuteRentOT,
-      price: ticket.price,
+      // Task 2.6 — chuyến vé tháng: phần trong hạn miễn phí (base 0,
+      // khớp bill PAY_RENT ticket_price = 0); overtime giữ nguyên math.
+      price: ticket.type === TicketType.MONTH ? 0 : ticket.price,
       overTimePrice: priceRentOT,
       totalMinutesOTAllow: minuteRentOTAllow,
     };

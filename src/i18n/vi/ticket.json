@@ -3,6 +3,8 @@
   "expired": "Vé đã hết hạn.",
   "used": "Vé đã được sử dụng.",
   "notFoundTicketDay": "Vé ngày không có. Vui lòng mua và thử lại.",
+  "notFoundMonthPass": "Bạn chưa có vé tháng hiệu lực. Vui lòng mua vé tháng để mở khóa xe.",
+  "monthQuantityOne": "Vé tháng chỉ mua số lượng 1.",
   "enoughPoint": "Không đủ điểm để mua vé.",
   "create.error": "Có lỗi xảy ra khi mua vé thuê xe đạp. Vui lòng thử lại."
 }

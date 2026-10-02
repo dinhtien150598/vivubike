@@ -24,7 +24,7 @@
 
 ---
 
-## Phase 2 — Chuyển đổi & doanh thu 💰
+## Phase 2 — Chuyển đổi & doanh thu 💰 ✅ HOÀN TẤT (2026-10-02)
 
 **Mục tiêu:** lấp feature gap so với app chuẩn, tăng chuyển đổi và giữ chân.
 
@@ -35,8 +35,8 @@
 | 2.3 ✅ | **Reservation — giữ xe 10 phút** (hold + release tự động qua BullMQ) | M ✅ done | Feature tiêu chuẩn của mọi app bike-share |
 | 2.4 ✅ | **Referral** — apply mã + thưởng +50k trên chuyến COMPLETED đầu tiên của người được giới thiệu | M ✅ done | Tăng trưởng |
 | 2.5 ✅ | **Refund endpoints**: `POST /admin/payments/:id/refund` — MoMo v2 refund (signature đầy đủ) + VTCPay client | M ✅ done | Admin tự xử hoàn tiền qua cổng |
-| 2.6 | **Vé tháng / gói membership** | M | Doanh thu định kỳ |
-| 2.7 | Hóa đơn / biên lai PDF cho chuyến + nạp điểm | S | Niềm tin + kế toán |
+| 2.6 ✅ | **Vé tháng** (TicketType.MONTH, 30 ngày, unlock miễn phí trong hạn, overtime vẫn tính, seed 300k) | M ✅ done | Doanh thu định kỳ |
+| 2.7 ✅ | **PDF receipt** `GET /bill/:id/receipt` (owner) + `GET /admin/bills/:id/receipt` | S ✅ done | Niềm tin + kế toán |
 
 **Phụ thuộc:** 2.3 dùng BullMQ từ Phase 1. **FE phối hợp:** luồng reservation + redeem coupon (đã có: couponCode trong unlock, response discount/couponCode).
 

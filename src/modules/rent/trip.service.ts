@@ -338,6 +338,10 @@ export class TripService {
     }
 
     let ticketUser: TicketUser;
+    // Task 2.6 — MONTH gắn rent vào pass đang hiệu lực (không tạo
+    // TicketUser mới, không trừ điểm per-ride); cờ để các bước sau bỏ qua
+    // việc kích hoạt vé và bỏ qua ticket_price trên bill PAY_RENT.
+    let monthPass = false;
     // Nếu vé ngày => check tồn tại vé ngày user
     if (ticketType === TicketType.DAY) {
       ticketUser = await this.ticketService.findTicketDayUser(user);
@@ -347,6 +351,19 @@ export class TripService {
         });
         throw new BadRequestException(message);
       }
+    } else if (ticketType === TicketType.MONTH) {
+      // Vé tháng => tìm pass còn hiệu lực (status USED, endTime > now)
+      const activeMonthPass = await this.ticketService.findActiveMonthPass(
+        getUser.id,
+      );
+      if (!activeMonthPass) {
+        const message: string = await this.i18n.t('ticket.notFoundMonthPass', {
+          lang,
+        });
+        throw new BadRequestException(message);
+      }
+      ticketUser = activeMonthPass;
+      monthPass = true;
     }
 
     const systemConfig = await getRepository(SystemConfig).findOne({
@@ -613,12 +630,17 @@ export class TripService {
           }
 
           //  tạo vé BLOCK cho user nếu chưa có vé ngày
-          ticketUser = await this.ticketService.useTicketUser(
-            ticketUser,
-            getUser,
-            transactionManager,
-            redeemedCoupon ? finalPrice : undefined,
-          );
+          // Task 2.6 — vé tháng KHÔNG đi qua useTicketUser: pass đã kích
+          // hoạt từ lúc mua (status USED + cửa sổ 30 ngày), ghi đè
+          // startTime/status ở đây sẽ phá cửa sổ hiệu lực của pass.
+          if (!monthPass) {
+            ticketUser = await this.ticketService.useTicketUser(
+              ticketUser,
+              getUser,
+              transactionManager,
+              redeemedCoupon ? finalPrice : undefined,
+            );
+          }
           if (ticketType === TicketType.BLOCK) {
             // update điểm user nếu là vé ngày (BLOCK)
             const ticket = ticketUser.ticket;
@@ -654,9 +676,13 @@ export class TripService {
           const nBill = new Bill();
           // Task 2.1 — with a redeemed coupon the trip base is the
           // discounted price actually charged (endRent totals build on it)
-          nBill.ticket_price = redeemedCoupon
-            ? finalPrice
-            : ticketUser.ticket.price || 0;
+          // Task 2.6 — chuyến vé tháng: phần trong hạn MIỄN PHÍ nên
+          // ticket_price = 0; endRent chỉ cộng overtime vào bill này.
+          nBill.ticket_price = monthPass
+            ? 0
+            : redeemedCoupon
+              ? finalPrice
+              : ticketUser.ticket.price || 0;
           nBill.action = BillAction.PAY_RENT;
           nBill.type = BillType.BALANCE;
           nBill.user = getUser;

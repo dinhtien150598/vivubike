@@ -40,14 +40,15 @@ export class TicketController {
 
   @UserAuth()
   @ApiOperation({
-    summary: 'Mua vé ngày',
+    summary:
+      'Mua vé (ticketType: DAY mặc định | MONTH — vé tháng 30 ngày, quantity = 1)',
   })
   @Post('buy')
-  buyTicketDay(
+  buyTicket(
     @Body() buyTicketDto: BuyTicketDto,
     @GetAuthUser() user: User,
     @I18n() i18n: I18nContext,
   ): Promise<TicketUser[]> {
-    return this.ticketService.buyTicketDay(buyTicketDto, user, i18n.lang);
+    return this.ticketService.buyTicket(buyTicketDto, user, i18n.lang);
   }
 }

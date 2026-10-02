@@ -2,10 +2,12 @@ import Admin from '@modules/admin/entities/admin.entity';
 import { AdminAuth } from '@common/decorators/admin-auth.decorator';
 import { GetAdmin } from '@common/decorators/current-principal.decorator';
 import { BillApis } from '@common/constants/api.constant';
-import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Query, Res } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { List } from '@common/utils/list-response';
 import { I18n, I18nContext } from 'nestjs-i18n';
+import { Response } from 'express';
+import { ReceiptService } from './receipt.service';
 import { BillService } from './bill.service';
 import { ListBillDto } from './dto/list-bill.dto';
 import Bill from './entities/bill.entity';
@@ -16,7 +18,10 @@ import { EvictUserPointDto } from './dto/evict-user-point.dto';
 @ApiTags('admin/bills')
 @Controller('admin/bills')
 export class BillAdminController {
-  constructor(private readonly billService: BillService) {}
+  constructor(
+    private readonly billService: BillService,
+    private readonly receiptService: ReceiptService,
+  ) {}
 
   @AdminAuth(BillApis.ADD_BILL)
   @ApiOperation({
@@ -47,6 +52,33 @@ export class BillAdminController {
   @Get(':id')
   findOne(@Param('id') id: string, @I18n() i18n: I18nContext): Promise<Bill> {
     return this.billService.findOne(+id, i18n.lang);
+  }
+
+  /**
+   * Task 2.7 — cùng route shape với user: biên lai PDF của chuyến đi,
+   * không kiểm ownership (role VIEW_BILL).
+   */
+  @AdminAuth(BillApis.VIEW_BILL)
+  @ApiOperation({
+    summary: 'Bien lai PDF cua chuyen di, role have permission VIEW_BILL',
+  })
+  @Get(':id/receipt')
+  async receipt(
+    @Param('id') id: string,
+    @I18n() i18n: I18nContext,
+    @Res() res: Response,
+  ): Promise<void> {
+    const pdf: Buffer = await this.receiptService.generateTripReceiptForAdmin(
+      +id,
+      i18n.lang,
+    );
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="vivubike-receipt-${id}.pdf"`,
+    );
+    res.send(pdf);
   }
 
   @AdminAuth(BillApis.VIEW_BILL)

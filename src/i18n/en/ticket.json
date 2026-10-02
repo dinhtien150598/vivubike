@@ -3,6 +3,8 @@
   "expired": "Ticket has been expired.",
   "used": "Ticket has been used.",
   "notFoundTicketDay": "Ticket's day not found. Please buy ticket first.",
+  "notFoundMonthPass": "You have no active month pass. Please buy a month pass to unlock a bicycle.",
+  "monthQuantityOne": "Month pass can only be purchased in a quantity of 1.",
   "enoughPoint": "Not enough points to buy tickets.",
   "create.error": "An error occurred while purchasing a bicycle rental ticket. Please try again."
 }

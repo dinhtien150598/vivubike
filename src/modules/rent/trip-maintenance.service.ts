@@ -56,7 +56,9 @@ const LOCK_DEAD_AFTER_MINUTES = 15;
  * (CRONJOB !== 'false') — same contract as TaskModule/NoCronJobModule.
  */
 @Injectable()
-export class TripMaintenanceService implements OnApplicationBootstrap, OnModuleDestroy {
+export class TripMaintenanceService
+  implements OnApplicationBootstrap, OnModuleDestroy
+{
   private readonly logger = new Logger(TripMaintenanceService.name);
   private workers: Worker[] = [];
 
