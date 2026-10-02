@@ -8,6 +8,7 @@ import {
   JOB_AUTO_CANCEL_SWEEP,
   JOB_AUTO_END_OVERTIME_SWEEP,
   JOB_POSITION_INTERVAL_RESET,
+  JOB_RESERVATION_EXPIRE,
   JOB_WARNING_END_RENT,
   QUEUE_MAINTENANCE,
   QUEUE_TRIP_JOBS,
@@ -17,7 +18,7 @@ import {
   Injectable,
   Logger,
   OnModuleDestroy,
-  OnModuleInit,
+  OnApplicationBootstrap,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as dayjs from 'dayjs';
@@ -27,6 +28,7 @@ import { I18nService } from 'nestjs-i18n';
 import Rent from './entities/rent.entity';
 import { RentStatus } from './rent.constant';
 import { RentService } from './rent.service';
+import { ReservationService } from './reservation.service';
 import { TripService } from './trip.service';
 
 /** Task 1.2 — auto-cancel sweep cadence. */
@@ -54,7 +56,7 @@ const LOCK_DEAD_AFTER_MINUTES = 15;
  * (CRONJOB !== 'false') — same contract as TaskModule/NoCronJobModule.
  */
 @Injectable()
-export class TripMaintenanceService implements OnModuleInit, OnModuleDestroy {
+export class TripMaintenanceService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(TripMaintenanceService.name);
   private workers: Worker[] = [];
 
@@ -68,9 +70,16 @@ export class TripMaintenanceService implements OnModuleInit, OnModuleDestroy {
     private readonly notificationService: NotificationService,
     private readonly i18n: I18nService,
     private readonly lockCommandService: LockCommandService,
+    private readonly reservationService: ReservationService,
   ) {}
 
-  async onModuleInit(): Promise<void> {
+  /**
+   * onApplicationBootstrap (NOT onModuleInit): workers must start only
+   * after the legacy-DataSource bridge is ready — a repeatable job can
+   * fire the instant the worker starts, before onModuleInit ordering
+   * would have connected the DataSource.
+   */
+  async onApplicationBootstrap(): Promise<void> {
     if (process.env.CRONJOB === 'false') {
       this.logger.log(
         '[trip-maintenance] CRONJOB=false — workers disabled in this deployment',
@@ -144,6 +153,12 @@ export class TripMaintenanceService implements OnModuleInit, OnModuleDestroy {
               );
             case JOB_POSITION_INTERVAL_RESET:
               return await this.processPositionIntervalReset(job);
+            case JOB_RESERVATION_EXPIRE:
+              // Task 2.3 — release an expired reservation hold
+              // (idempotent — a converted/cancelled hold is skipped)
+              return await this.reservationService.expireReservation(
+                Number(job.data.reservationId),
+              );
             default:
               this.logger.warn(
                 `[${QUEUE_TRIP_JOBS}] unknown job name: ${job.name}`,

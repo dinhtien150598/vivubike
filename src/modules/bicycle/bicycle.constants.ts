@@ -4,6 +4,9 @@ export enum Status {
   PENDING_RENT = 'PENDING_RENT',
   TEMPORARY = 'TEMPORARY',
   UNLOCKED = 'UNLOCKED',
+  // Task 2.3 — held by a user's reservation (max RESERVATION_TTL_MINUTES,
+  // released automatically by the reservation-expire BullMQ job)
+  RESERVED = 'RESERVED',
 }
 
 export enum BicycleState {

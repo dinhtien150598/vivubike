@@ -59,6 +59,7 @@ import { EndRentDto } from './dto/end-rent.dto';
 import { ManualEndRentDto } from './dto/manual-end-rent.dto';
 import { TemporaryUnlockBicycleDto } from './dto/tempo-unlock-bicycle.dto';
 import { UnlockBicycleDto } from './dto/unlock-bicycle.dto';
+import Reservation, { ReservationStatus } from './entities/reservation.entity';
 import { RentTrace } from './entities/rent-trace.entity';
 import Rent from './entities/rent.entity';
 import {
@@ -71,6 +72,7 @@ import {
   StatusRentTrace,
 } from './rent.constant';
 import { RentService } from './rent.service';
+import { ReservationService } from './reservation.service';
 import { TripStateService } from './trip-state.service';
 
 dayjs.extend(utc);
@@ -99,6 +101,8 @@ export class TripService {
     private bicycleRepository: Repository<Bicycle>,
     @InjectRepository(Tracking)
     private trackingRepository: Repository<Tracking>,
+    @InjectRepository(Reservation)
+    private reservationRepository: Repository<Reservation>,
     private readonly i18n: I18nService,
     private readonly rentService: RentService,
     private readonly stationService: StationService,
@@ -109,6 +113,7 @@ export class TripService {
     private readonly queueService: QueueService,
     private readonly reportService: ReportService,
     private readonly lockCommandService: LockCommandService,
+    private readonly reservationService: ReservationService,
     @Inject(RABBITMQ_CLIENT)
     private client: ClientProxy,
   ) {}
@@ -259,7 +264,25 @@ export class TripService {
       });
       throw new BadRequestException(message);
     }
-    if (bicycle.status !== Status.LOCKED) {
+
+    // Task 2.3 — the holder's own unlock converts their reservation
+    // (no-op otherwise); a bicycle still held by ANOTHER user's ACTIVE
+    // reservation cannot be unlocked.
+    await this.reservationService.convertIfActiveForBicycle(
+      bicycle.id,
+      user.id,
+    );
+    if (bicycle.status === Status.RESERVED) {
+      const activeReservation = await this.reservationRepository.findOne({
+        where: { bicycleId: bicycle.id, status: ReservationStatus.ACTIVE },
+      });
+      if (activeReservation) {
+        const message: string = await this.i18n.t('reservation.notYours', {
+          lang,
+        });
+        throw new BadRequestException(message);
+      }
+    } else if (bicycle.status !== Status.LOCKED) {
       const message: string = await this.i18n.t('bicycle.rented', {
         lang,
       });
@@ -394,6 +417,8 @@ export class TripService {
     }
 
     // Cập nhật trạng thái xe - đã thuê
+    // Task 2.3 — the claim accepts LOCKED as before plus RESERVED (a
+    // converted reservation hold); the guard unchanged for the rest
     this.tripStateService.assertBicycleTransition(
       bicycle.status,
       Status.PENDING_RENT,
@@ -401,7 +426,7 @@ export class TripService {
     const respUpdateBicycle = await this.bicycleRepository.update(
       {
         id: bicycleId,
-        status: Status.LOCKED,
+        status: In([Status.LOCKED, Status.RESERVED]),
       },
       { status: Status.PENDING_RENT },
     );

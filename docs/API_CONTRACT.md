@@ -130,3 +130,21 @@ Khi `APP_ENV != production`, Swagger UI tại `/api` — các endpoint cốt lõ
 - **Unlock response giờ trả `status` THẬT**: khi vendor khóa không phản hồi, `status: "PENDING_RENT"` (trước đây luôn hardcode "ACTIVE"). FE dựa vào `stateRent`/`stateBicycle` như cũ — 2 field này luôn đúng.
 - Cancel pending rent giờ **trả xe về trạng thái khóa** (trước đây xe kẹt PENDING_RENT) + hoàn điểm.
 - Chuyến đã COMPLETED không thể bị telemetry kích hoạt lại.
+
+## 10. Reservation — giữ xe (Phase 2.3)
+
+User có thể giữ 1 xe đang LOCKED tại trạm trong **10 phút** (`RESERVATION_TTL_MINUTES`) trước khi đến mở khóa.
+
+| Route | Ý nghĩa |
+|---|---|
+| `POST /bicycle/reserve` | Giữ xe. Body: `{ bicycleId }`. Trả `{ data: { id, bicycleId, status: "ACTIVE", expiresAt, createdAt } }`. |
+| `POST /bicycle/reserve/:reservationId/cancel` | Tự nhả xe trước khi hết hạn. Trả reservation vừa cập nhật. |
+| `POST /bicycle/unlock` | Không đổi — chính chủ mở khóa xe đang giữ bình thường. |
+
+Hành vi:
+
+- **Tự nhả sau 10'**: hết hạn xe tự trả về trạng thái LOCKED qua job BullMQ `reservation-expire` và user nhận FCM thông báo. Không có phí.
+- **1 user 1 hold**: gọi `reserve` khi đang giữ xe khác → hold cũ tự hủy (xe cũ nhả về LOCKED), hold mới thay thế.
+- **Xe đang giữ là "độc quyền"**: user khác unlock xe đó → 400 `reservation.notYours` ("Xe đang được giữ bởi người dùng khác"). Chỉ chính chủ unlock được; hold chuyển CONVERTED rồi đi tiếp luồng thuê như thường.
+- `reserve` chỉ nhận xe `LOCKED`, đang active, có khóa (400 `reservation.notReservable` nếu xe không ở trạng thái giữ được; heartbeat/pin/trạm vẫn do unlock kiểm tra).
+- Race 2 user giữ cùng 1 xe: ai thắng claim `LOCKED → RESERVED` người đó giữ, người kia nhận 400 `bicycle.rentingByOtherUser`.

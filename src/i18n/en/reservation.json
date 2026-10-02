@@ -1,0 +1,6 @@
+{
+  "notFound": "The reservation does not exist or has already ended.",
+  "notReservable": "This bicycle cannot be reserved right now. Please choose another one.",
+  "notYours": "This bicycle is being held by another user.",
+  "cancelled": "The reservation has been cancelled."
+}

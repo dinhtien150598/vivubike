@@ -32,7 +32,7 @@
 |---|---|---|---|
 | 2.1 ✅ | **Coupon**: wire vào unlock/buy-ticket HOẶC xóa module (quyết định product) | M | Hiện module dead — rủi ro nhầm lẫn |
 | 2.2 ✅ (push) | **Push điểm thấp khi unlock bị chặn** (FCM LOW_BALANCE) — auto top-up thật cần gateway tokenization, defer | S→done | Giảm drop-off khi thuê |
-| 2.3 | **Reservation — giữ xe 10 phút** (hold + release tự động qua BullMQ) | M | Feature tiêu chuẩn của mọi app bike-share |
+| 2.3 ✅ | **Reservation — giữ xe 10 phút** (hold + release tự động qua BullMQ) | M ✅ done | Feature tiêu chuẩn của mọi app bike-share |
 | 2.4 | **Referral** dùng `referralCode` sẵn có (hiện chỉ generate, không logic) | M | Tăng trưởng |
 | 2.5 | **Refund endpoints**: wire VTCPay client có sẵn + MoMo refund API | M | Admin tự xử hoàn tiền qua cổng |
 | 2.6 | **Vé tháng / gói membership** | M | Doanh thu định kỳ |

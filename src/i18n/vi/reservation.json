@@ -1,0 +1,6 @@
+{
+  "notFound": "Phiên giữ xe không tồn tại hoặc đã kết thúc.",
+  "notReservable": "Xe không ở trạng thái có thể giữ. Vui lòng chọn xe khác.",
+  "notYours": "Xe đang được giữ bởi người dùng khác.",
+  "cancelled": "Phiên giữ xe đã được hủy."
+}

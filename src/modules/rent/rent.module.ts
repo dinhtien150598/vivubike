@@ -9,11 +9,13 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import Bicycle from '@modules/bicycle/entities/bicycle.entity';
 import Tracking from '@modules/tracking/entities/tracking.entity';
 import { LogsModule } from '../logs/logs.module';
+import Reservation from './entities/reservation.entity';
 import { RentTrace } from './entities/rent-trace.entity';
 import Rent from './entities/rent.entity';
 import { RentController } from './rent.controller';
 import { RentAdminController } from './rent-admin.controller';
 import { RentService } from './rent.service';
+import { ReservationService } from './reservation.service';
 import { TripController } from './trip.controller';
 import { TripMaintenanceService } from './trip-maintenance.service';
 import { TripService } from './trip.service';
@@ -29,7 +31,7 @@ import { TripStateService } from './trip-state.service';
 @Module({
   imports: [
     RabbitmqModule,
-    TypeOrmModule.forFeature([Rent, RentTrace, Bicycle, Tracking]),
+    TypeOrmModule.forFeature([Rent, RentTrace, Bicycle, Tracking, Reservation]),
     StationModule,
     TicketModule,
     UserModule,
@@ -43,6 +45,7 @@ import { TripStateService } from './trip-state.service';
     TripStateService,
     TripService,
     TripMaintenanceService,
+    ReservationService,
   ],
   exports: [RentService, TripService, TripStateService],
 })

@@ -46,6 +46,11 @@ const BICYCLE_TRANSITIONS: Record<Status, Status[]> = {
   [Status.LOCKED]: [
     Status.PENDING_RENT, // unlock claim
     Status.UNLOCKED, // idle-open telemetry packet
+    Status.RESERVED, // reservation hold (task 2.3)
+  ],
+  [Status.RESERVED]: [
+    Status.PENDING_RENT, // unlock claim by the holding user (converted)
+    Status.LOCKED, // expire / cancel / auto-replace
   ],
   [Status.PENDING_RENT]: [
     Status.RENTAL, // unlock confirmed
