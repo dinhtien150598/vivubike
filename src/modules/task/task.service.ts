@@ -163,7 +163,8 @@ export class TaskService {
       where: { created_at: LessThan(endDate) },
       select: ['id'],
     });
-    const logIds: number[] = logs.map((log: Log) => log.id);
+    // bigint ids hydrate as strings (composite PK since 4.3 partitioning)
+    const logIds: string[] = logs.map((log: Log) => log.id);
 
     const resultDelete = await getRepository(Log).delete({
       id: In(logIds),
@@ -184,9 +185,11 @@ export class TaskService {
    * capped at 1000 batches per hourly run (5M rows); a larger backlog
    * simply continues next hour.
    *
-   * Table partitioning of tracking/log was DEFERRED to Phase 4.3 —
-   * batch delete + the idx_tracking_createdAt index are the Phase-3
-   * scalable path.
+   * Batches of 5000, capped at 1000 batches per hourly run (5M rows); a
+   * larger backlog simply continues next hour.
+   *
+   * 4.3 — tracking/log are now monthly RANGE-partitioned tables (composite
+   * PK id + createdAt); the batch delete prunes partitions via "createdAt".
    */
   @Cron('40 2 0-23/1 * * *')
   async removeTrackingOlderThanRetention(): Promise<void> {
@@ -206,12 +209,20 @@ export class TaskService {
 
     try {
       for (let batch = 0; batch < MAX_BATCHES; batch++) {
-        const deletedRows: { id: number }[] = await getRepository(
+        // Postgres has no DELETE ... LIMIT — batch via delete-by-subselect,
+        // matching victims on the full composite PK (id, "createdAt") since
+        // 4.3 partitioning (id alone is no longer the PK). Both the victim
+        // scan and the delete prune partitions by "createdAt".
+        const deletedRows: { id: string }[] = await getRepository(
           Tracking,
         ).query(
-          `DELETE FROM "tracking" WHERE id IN (
-             SELECT id FROM "tracking" WHERE "createdAt" < $1 LIMIT $2
-           ) RETURNING id`,
+          `DELETE FROM "tracking" AS t
+           USING (
+             SELECT "id", "createdAt" FROM "tracking"
+             WHERE "createdAt" < $1 LIMIT $2
+           ) AS v
+           WHERE t."id" = v."id" AND t."createdAt" = v."createdAt"
+           RETURNING t."id"`,
           [cutoff, BATCH_SIZE],
         );
         const affected = Array.isArray(deletedRows) ? deletedRows.length : 0;
