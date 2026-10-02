@@ -192,3 +192,29 @@ Ghi chú:
 - Event cũ của admin badge (`count-noti-request`, `noti-request`, `increase-noti-count`, `user-debt-point`, `updated-noti-request`) **không đổi** — hiện chưa có auth (hạn chế đã biết, xử lý round sau).
 - CORS của gateway theo `CORS_ORIGIN` (danh sách origin như HTTP), không còn `*`.
 - Hạn chế đã biết: chưa có Socket.io Redis adapter — khi chạy nhiều instance (PROCESS_ROLE split), event chỉ tới client đang nối đúng instance phát event; adapter là bước kế tiếp của 3.4.
+
+## 9. Tính năng Phase 2 (coupon · referral · reservation · vé tháng · hoàn tiền admin · debt)
+
+| Endpoint | Mô tả | Auth |
+|---|---|---|
+| `POST /bicycle/unlock` (thêm field) | `couponCode?: string` — mã giảm giá % trên vé BLOCK; response thêm `discount` + `couponCode` | User |
+| `POST /bicycle/reserve` · `POST /bicycle/reserve/:id/cancel` | Giữ xe 10 phút (tự nhả qua hệ thống); 1 user 1 hold; xe giữ chặn unlock từ user khác | User |
+| `POST /referral/apply {code}` | Áp mã giới thiệu (1 lần, trước chuyến COMPLETED đầu, không tự-giới-thiệu) | User |
+| `GET /user/debt` | `{debt, canRent}` — số điểm nợ hiện tại cho banner FE | User |
+| `GET /bill/:id/receipt` | **PDF biên lai** chuyến đi (chỉ chủ hóa đơn) | User |
+| `GET /admin/bills/:id/receipt` | PDF biên lai (admin, không kiểm ownership) | Admin `VIEW_BILL` |
+| `POST /admin/payments/:paymentId/refund {reason?}` | Hoàn tiền qua cổng gốc (MoMo v2 / VTCPay), quyền `REFUND_PAYMENT` mới — **chạy `npm run seed` lại trên DB có sẵn để có permission** | Admin |
+
+**Vé tháng** — `POST /ticket/buy {ticketType: "MONTH", quantity: 1}`:
+- Trừ 300.000 điểm (seed), hiệu lực **30 ngày**.
+- Unlock với `ticketType: "MONTH"`: miễn phí lượt đi, **quá 50 phút vẫn tính overtime**; cửa sổ 30 ngày không bị end chuyến ảnh hưởng.
+
+**Rule nợ (chốt product)**: mọi lần nạp **tất toán hết nợ trước** — credit trừ nợ trước, phần thiếu lấy từ balance (có thể âm), phần thừa là điểm đi tiếp. Unlock bị chặn khi `points < 0` kèm đúng số tiền cần nạp; FE đọc `GET /user/debt` cho banner.
+
+## 10. WebSocket (realtime)
+
+- Kết nối socket.io cùng port app, auth: `{ token: "<JWT user>" }` trong handshake.auth.
+- Token hợp lệ → tự join room `user:{id}`; token sai/hết hạn → bị ngắt kết nối.
+- Events nhận: `trip:state` `{rentId, status, stateRent, bicycleStatus}` (đang đi / tạm khóa) · `trip:ended` `{rentId, status: "COMPLETED", totalPoints}` (kết thúc / hủy / admin force-end).
+- Polling HTTP vẫn hỗ trợ song song.
+- Đã biết: emit từ process worker cần Redis adapter để tới client đang nối vào process api (deferred — single-process hiện tại không ảnh hưởng).
