@@ -45,6 +45,7 @@ import { DistrictModule } from './modules/district/district.module';
 import { JobRegisterModule } from './modules/job-register/job-register.module';
 import { LogsModule } from './modules/logs/logs.module';
 import { OrganizationModule } from './modules/organization/organization.module';
+import { LockCommandModule } from '@shared/lock-command/lock-command.module';
 import { RabbitmqModule } from '@shared/rabbitmq/rabbitmq.module';
 import { RedisModule } from '@shared/redis/redis.module';
 import { SystemConfigModule } from './modules/system-config/system-config.module';
@@ -109,6 +110,7 @@ import { StringeeModule } from '@shared/stringee/stringee.module';
     SocketModule,
     RabbitmqModule,
     RedisModule,
+    LockCommandModule,
     StringeeModule,
   ],
   controllers: [AppController],

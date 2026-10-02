@@ -27,9 +27,6 @@ import {
   getBattery,
   getDistance,
   parseLatLngLocation,
-  promiseDelay100ms,
-  promiseDelay1s,
-  promiseDelay200ms,
   promiseDelay2s,
 } from '@common/utils/common';
 import { List } from '@common/utils/list-response';
@@ -40,25 +37,15 @@ import * as fs from 'fs';
 import { toLower, trim } from 'lodash';
 import { I18nService } from 'nestjs-i18n';
 import * as QRCode from 'qrcode';
-import {
-  Brackets,
-  EntityManager,
-  In,
-  Not,
-  Repository,
-  SelectQueryBuilder,
-} from 'typeorm';
+import { Brackets, In, Not, Repository, SelectQueryBuilder } from 'typeorm';
 import { SYSTEM_CONFIG } from '@common/constants/system-config.constant';
-import { getLockCommand } from '@common/utils/lock-command';
+import { LockCommandService } from '@shared/lock-command/lock-command.service';
 import SIM from '@modules/admin/sim/entities/sim.entity';
-import Device from '../device/entities/device.entity';
 import { JobRegisterService } from '../job-register/job-register.service';
 import { Log } from '../logs/entities/log.entity';
 import { NotificationService } from '../notification/notification.service';
-import { RedisService } from '@shared/redis/redis.service';
 import Station from '../station/entities/station.entity';
 import { SystemConfigService } from '../system-config/system-config.service';
-import { LogsService } from './../logs/logs.service';
 import { CreateLockMessageDto } from './dto/create-lock-message.dto';
 import { CreateLockDto } from './dto/create-lock.dto';
 import {
@@ -66,15 +53,9 @@ import {
   SortByLogPackage,
 } from './dto/distance-lock-station.dto';
 import { ListLockDto, LockStatus, SortByLock } from './dto/list-lock.dto';
-import {
-  ListLockPackageStatusDto,
-  SortByLockPackage,
-} from './dto/list-package-status.dto';
-import { QueueSyncLockNearStationDto } from './dto/queue-sync-lock-near-station.dto';
-import { QueueUpdateStatusBicycleRentDto } from './dto/queue-update-status-bicycle-rent.dto';
 import { UpdateLockDto } from './dto/update-lock.dto';
 import Lock from './entities/lock.entity';
-import { LockReport, ProtocolLock } from './lock.constant';
+import { ProtocolLock } from './lock.constant';
 import { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
 import { ListAllPackageLockDto } from './dto/list-all-package-lock.dto';
 import { RentTrace } from '../rent/entities/rent-trace.entity';
@@ -92,12 +73,11 @@ export class LockService implements OnModuleInit {
     private readonly i18n: I18nService,
     private readonly notificationService: NotificationService,
     private readonly httpService: HttpService,
-    private readonly logsService: LogsService,
+    private readonly lockCommandService: LockCommandService,
     private readonly jobRegisterService: JobRegisterService,
     private readonly systemConfigService: SystemConfigService,
     @Inject(RABBITMQ_CLIENT)
     private client: ClientProxy,
-    private readonly redisService: RedisService,
     private readonly fileService: FileService,
   ) {}
 
@@ -842,13 +822,10 @@ export class LockService implements OnModuleInit {
       let listSuccess = 0;
       let listFail = 0;
       for await (const imei of payload.listIMEI) {
-        const rs = await getLockCommand({
-          command: `/position-interval/${payload.secondInterval}`,
-          IMEI: imei,
-          httpService: this.httpService,
-          method: 'post',
-          isNewModel: true,
-        });
+        const rs = await this.lockCommandService.positionInterval(
+          imei,
+          payload.secondInterval,
+        );
         if (rs.success) {
           listSuccess += 1;
         } else {
@@ -1037,45 +1014,6 @@ export class LockService implements OnModuleInit {
     };
   }
 
-  // ==============
-  async createTrackingRent(payload: {
-    IMEI: string;
-    lat: number;
-    long: number;
-    transactionManager: EntityManager;
-  }) {
-    const { IMEI, lat, long, transactionManager } = payload;
-    const rent = await this.getRentByIMEI(IMEI);
-    if (!rent) return;
-
-    const tracking = new Tracking();
-    tracking.lat = lat;
-    tracking.long = long;
-    tracking.rent = rent;
-
-    await transactionManager.getRepository(Tracking).save(tracking);
-  }
-
-  async getRentByIMEI(IMEI: string) {
-    const rent = await getRepository(Rent)
-      .createQueryBuilder('rent')
-      .leftJoinAndSelect('rent.bicycle', 'bicycle')
-      .leftJoinAndSelect('bicycle.locks', 'locks')
-      .andWhere('locks.IMEI = :lIMEI', { lIMEI: IMEI })
-      .andWhere('rent.status IN (:...rStatus)', {
-        rStatus: [
-          RentStatus.ACTIVE,
-          RentStatus.TEMPORARY,
-          RentStatus.PENDING_RENT,
-        ],
-      })
-      .select(['rent', 'bicycle', 'locks.id', 'locks.IMEI'])
-      .orderBy('rent.id', 'DESC')
-      .getOne();
-
-    return rent;
-  }
-
   async manualUnlock(IMEI: string, lang: string) {
     try {
       const lock = await this.lockRepository.findOne({
@@ -1115,13 +1053,7 @@ export class LockService implements OnModuleInit {
    */
   async respUnlockLock(IMEI: string): Promise<boolean> {
     let isUnlockSuccess = false;
-    const unlockCommand = await getLockCommand({
-      command: '/unlock',
-      IMEI,
-      httpService: this.httpService,
-      method: 'post',
-      isNewModel: true,
-    });
+    const unlockCommand = await this.lockCommandService.unlock(IMEI);
     if (!unlockCommand.success) {
       return isUnlockSuccess;
     }
@@ -1145,13 +1077,10 @@ export class LockService implements OnModuleInit {
     const existedJob = this.jobRegisterService.existedJob(jobName);
     if (existedJob) return;
 
-    const respPositionInterval = await getLockCommand({
-      command: `/position-interval/${second_position_interval_scan_qr}`,
+    const respPositionInterval = await this.lockCommandService.positionInterval(
       IMEI,
-      httpService: this.httpService,
-      method: 'post',
-      isNewModel: true,
-    });
+      second_position_interval_scan_qr,
+    );
     if (!respPositionInterval.success) return;
     const dateAfter = dayjs()
       .add(minute_position_interval_scan_qr, 'minute')
@@ -1171,13 +1100,10 @@ export class LockService implements OnModuleInit {
 
   async stopPositionIntervalScanQr(jobName: string, IMEI: string) {
     // tắt interval
-    await getLockCommand({
-      command: `/position-interval/${SYSTEM_CONFIG.second_position_interval_reting}`,
-      IMEI: IMEI,
-      httpService: this.httpService,
-      method: 'post',
-      isNewModel: true,
-    });
+    await this.lockCommandService.positionInterval(
+      IMEI,
+      SYSTEM_CONFIG.second_position_interval_reting,
+    );
     this.jobRegisterService.removeScheduledJob(jobName);
   }
 
@@ -1193,13 +1119,10 @@ export class LockService implements OnModuleInit {
     const existedJob = this.jobRegisterService.existedJob(jobName);
     if (existedJob) return;
 
-    const respPositionInterval = await getLockCommand({
-      command: `/position-interval/${second_position_interval_endrent}`,
+    const respPositionInterval = await this.lockCommandService.positionInterval(
       IMEI,
-      httpService: this.httpService,
-      method: 'post',
-      isNewModel: true,
-    });
+      second_position_interval_endrent,
+    );
     if (!respPositionInterval.success) return;
 
     const dateAfter = dayjs()
@@ -1220,13 +1143,10 @@ export class LockService implements OnModuleInit {
 
   async stopPositionIntervalEndRent(jobName: string, IMEI: string) {
     // tắt interval
-    await getLockCommand({
-      command: `/position-interval/${SYSTEM_CONFIG.second_position_interval_reting}`,
-      IMEI: IMEI,
-      httpService: this.httpService,
-      method: 'post',
-      isNewModel: true,
-    });
+    await this.lockCommandService.positionInterval(
+      IMEI,
+      SYSTEM_CONFIG.second_position_interval_reting,
+    );
     this.jobRegisterService.removeScheduledJob(jobName);
   }
 
@@ -1308,43 +1228,6 @@ export class LockService implements OnModuleInit {
   }
 
   // =======  QUEUE =======
-  async setPositionIntervalRenting(IMEI: string) {
-    const systemConfig = await this.systemConfigService.findOne();
-    const second_position_interval_reting =
-      systemConfig.second_position_interval_reting ||
-      SYSTEM_CONFIG.second_position_interval_reting;
-
-    const respPositionInterval = await getLockCommand({
-      command: `/position-interval/${second_position_interval_reting}`,
-      IMEI,
-      httpService: this.httpService,
-      method: 'post',
-      isNewModel: true,
-    });
-    if (!respPositionInterval.success) return;
-  }
-
-  async setPositionIntervalLocked(IMEI: string) {
-    const lock = await this.lockRepository.findOne({ where: { IMEI } });
-    if (!lock) return;
-    // position interval - 5
-    const systemConfig = await this.systemConfigService.findOne();
-    const second_position_interval_locked =
-      systemConfig.second_position_interval_reting ||
-      SYSTEM_CONFIG.second_position_interval_reting;
-    if (lock.isNewModel) {
-      const respPositionInterval = await getLockCommand({
-        command: `/position-interval/${second_position_interval_locked}`,
-        IMEI: lock.IMEI,
-        httpService: this.httpService,
-        method: 'post',
-        isNewModel: true,
-      });
-      if (!respPositionInterval.success) return;
-    }
-    return;
-  }
-
   async queueSyncStatusUserRent(
     IMEI: string,
     sendNoti?: boolean,
@@ -1544,302 +1427,9 @@ export class LockService implements OnModuleInit {
     }
   }
 
-  async queueSyncStatusMessageLock(payload: CreateLockMessageDto) {
-    try {
-      // for new model
-      const { IMEI, message } = payload;
-      const lock = await this.lockRepository.findOne({
-        where: { IMEI: payload.IMEI },
-      });
-      if (!lock) {
-        console.log('🚀️ ~ [queue] lock not found:', IMEI);
-        return;
-      }
-      if (lock.isNewModel) {
-        const protocol = message.protocol;
-        const data = message?.data?.data;
-        const { locked, voltage, gsmsignal } = data;
-        let isLocked = locked === 'locked' ? true : false;
-        switch (protocol) {
-          case ProtocolLock.HEARTBEAT:
-            const battery = getBattery(voltage);
-            const gsmsignalData = Number(gsmsignal) || lock.gsmsignal;
-            lock.battery = battery;
-            lock.isLocked = isLocked;
-            lock.gsmsignal = gsmsignalData;
-            lock.lastConnectedAt = dayjs().toDate();
-            await this.lockRepository.save(lock);
-
-            if (lock.bicycleId) {
-              const payloadQueue: QueueUpdateStatusBicycleRentDto = {
-                isLocked,
-                bicycleId: lock.bicycleId,
-              };
-              this.client.emit(
-                'queue_update_status_bicycle_rent',
-                payloadQueue,
-              );
-            }
-            break;
-          case ProtocolLock.LOCK_STATUS:
-            if (
-              typeof voltage !== 'undefined' &&
-              typeof locked !== 'undefined'
-            ) {
-              isLocked = locked === 'locked' ? true : false;
-              lock.lastConnectedAt = dayjs().toDate();
-              lock.isLocked = isLocked;
-              lock.gsmsignal = gsmsignal;
-
-              await this.lockRepository.save(lock);
-              if (lock.bicycleId) {
-                const payloadQueue = {
-                  isLocked,
-                  bicycleId: lock.bicycleId,
-                };
-                this.client.emit(
-                  'queue_update_status_bicycle_rent',
-                  payloadQueue,
-                );
-              }
-            } else {
-              lock.lastConnectedAt = dayjs().toDate();
-              await this.lockRepository.save(lock);
-            }
-            break;
-          case ProtocolLock.SIGNIN:
-            if (voltage) {
-              const battery = getBattery(voltage);
-              lock.lastConnectedAt = dayjs().toDate();
-              lock.lastSignin = dayjs().toDate();
-              lock.battery = battery;
-              await this.lockRepository.save(lock);
-            } else {
-              lock.lastConnectedAt = dayjs().toDate();
-              lock.lastSignin = dayjs().toDate();
-              await this.lockRepository.save(lock);
-            }
-            break;
-          case ProtocolLock.UNLOCK:
-            lock.lastConnectedAt = dayjs().toDate();
-            lock.lastUnlockTime = dayjs().toDate();
-            lock.isLocked = false;
-            await this.lockRepository.save(lock);
-            if (lock.bicycleId) {
-              const payloadQueue: QueueUpdateStatusBicycleRentDto = {
-                isLocked: false,
-                sendNoti: true,
-                bicycleId: lock.bicycleId,
-              };
-              this.client.emit(
-                'queue_update_status_bicycle_rent',
-                payloadQueue,
-              );
-            }
-            this.logger.log(
-              `Emit [position_interval_renting] IMEI: [${lock.IMEI || ''}]`,
-            );
-            this.client.emit('position_interval_renting', {
-              IMEI: lock.IMEI || '',
-            });
-            break;
-          case ProtocolLock.LOCK:
-            lock.lastConnectedAt = dayjs().toDate();
-            lock.lastLockedTime = dayjs().toDate();
-            lock.isLocked = true;
-            await this.lockRepository.save(lock);
-            if (lock.bicycleId) {
-              const payloadQueue: QueueUpdateStatusBicycleRentDto = {
-                isLocked: true,
-                sendNoti: true,
-                bicycleId: lock.bicycleId,
-              };
-              this.client.emit(
-                'queue_update_status_bicycle_rent',
-                payloadQueue,
-              );
-            }
-            break;
-          case ProtocolLock.POSITION:
-            const { lat, lon } = data;
-            if (lat && lon) {
-              lock.lastConnectedAt = dayjs().toDate();
-              lock.lastTurnOnGps = dayjs().toDate();
-              lock.attempTurnOnGps = 0;
-              lock.lat = lat || lock.lat;
-              lock.long = lon || lock.long;
-              await this.lockRepository.save(lock);
-              // update station
-              const payloadQueue: QueueSyncLockNearStationDto = {
-                lock,
-              };
-              this.client.emit('queue_sync_lock_near_station', payloadQueue);
-            } else {
-              lock.lastConnectedAt = dayjs().toDate();
-              await this.lockRepository.save(lock);
-            }
-            break;
-          default:
-            console.log(`🚀️ ~ [${IMEI}] no protocol handle: ${protocol}`);
-            break;
-        }
-      }
-
-      return;
-    } catch (error) {
-      console.log('🛑️ ~ Errors [queueSyncStatusMessageLock]', error);
-    }
-  }
-
-  async queueUpdateStatusBicycleRent(payload: QueueUpdateStatusBicycleRentDto) {
-    try {
-      const { bicycleId, isLocked, sendNoti, lat, long } = payload;
-      const [bicycle, rent] = await Promise.all([
-        getRepository(Bicycle).findOne({ where: { id: bicycleId } }),
-        getRepository(Rent)
-          .createQueryBuilder('rent')
-          .where('rent.status != :rStatus1', { rStatus1: RentStatus.CANCELLED })
-          .andWhere('rent.status != :rStatus2', {
-            rStatus2: RentStatus.COMPLETED,
-          })
-          .andWhere('rent.bicycleId = :bId', { bId: bicycleId })
-          .getOne(),
-      ]);
-
-      if (bicycle) {
-        if (
-          typeof isLocked === 'boolean' &&
-          (bicycle.status === Status.TEMPORARY ||
-            bicycle.status === Status.RENTAL ||
-            bicycle.status === Status.PENDING_RENT)
-        ) {
-          const processQueue = [];
-          bicycle.status = isLocked ? Status.TEMPORARY : Status.RENTAL;
-          if (rent) {
-            rent.status = isLocked ? RentStatus.TEMPORARY : RentStatus.ACTIVE;
-            processQueue.push(getRepository(Rent).save(rent));
-            if (lat && long) {
-              const tracking = new Tracking();
-              tracking.lat = lat;
-              tracking.long = long;
-              tracking.rent = rent;
-              processQueue.push(getRepository(Tracking).save(tracking));
-            }
-
-            if (sendNoti) {
-              // send ntoi
-              const userDevice = await getRepository(Device).find({
-                where: { userId: rent.userId },
-                relations: ['user'],
-              });
-              if (userDevice.length) {
-                const tokens = userDevice.map((i) => i.fcmToken);
-                const title = `Thông báo trạng thái khóa xe`;
-                const content = isLocked
-                  ? `Khóa xe: ${bicycle.name} đã đóng. Vui lòng kiểm tra khóa, nếu khóa chưa đóng bạn có thể báo cáo cho bộ phận hỗ trợ xe.`
-                  : !isLocked && rent.status === RentStatus.TEMPORARY
-                    ? `Khóa xe: ${bicycle.name} đã mở. Nếu khóa không mở, vui lòng báo cáo cho bộ phận hỗ trợ xe.`
-                    : `Khóa xe: ${bicycle.name} đã mở. Bạn có thể hủy chuyến đi trong vòng 3 phút nếu khóa xe chưa mở.`;
-                const user = userDevice[0].user;
-                processQueue.push(
-                  this.notificationService.sendNoticeToUser({
-                    content,
-                    title,
-                    tokens,
-                    user,
-                  }),
-                );
-              }
-            }
-          }
-          processQueue.push(getRepository(Bicycle).save(bicycle));
-          await Promise.all(processQueue);
-          return;
-        }
-        if (typeof isLocked === 'boolean') {
-          bicycle.status = isLocked ? Status.LOCKED : Status.UNLOCKED;
-          await getRepository(Bicycle).save(bicycle);
-          return;
-        }
-      }
-      return;
-    } catch (error) {
-      console.log('🛑️ ~ Errors [queueUpdateStatusBicycleRent]', error);
-    }
-  }
-
-  async queueSyncLockNearStation(payload: QueueSyncLockNearStationDto) {
-    try {
-      const lock = payload.lock;
-      const bicycleId = payload.lock.bicycleId;
-      if (bicycleId) {
-        const [bicycle, rent] = await Promise.all([
-          getRepository(Bicycle).findOne({ where: { id: bicycleId } }),
-          getRepository(Rent)
-            .createQueryBuilder('rent')
-            .where('rent.status != :rStatus1', {
-              rStatus1: RentStatus.CANCELLED,
-            })
-            .andWhere('rent.status != :rStatus2', {
-              rStatus2: RentStatus.COMPLETED,
-            })
-            .andWhere('rent.bicycleId = :bId', { bId: bicycleId })
-            .getOne(),
-        ]);
-        if (rent) {
-          const tracking = new Tracking();
-          tracking.lat = lock.lat;
-          tracking.long = lock.long;
-          tracking.rent = rent;
-          await getRepository(Tracking).save(tracking);
-        }
-
-        if (bicycle.status === Status.LOCKED) {
-          // đồng bộ trạm
-          const stationRedis =
-            await this.redisService.getValue('list_station_data');
-          if (!stationRedis) return;
-          const stationData = JSON.parse(stationRedis) as {
-            id: number;
-            lat: number;
-            long: number;
-          }[];
-          const distanceStation = stationData
-            .map((i) => {
-              const distance = getDistance(
-                { lat: lock.lat, long: lock.long },
-                { lat: i.lat, long: i.long },
-              );
-
-              return {
-                id: i.id,
-                distance,
-              };
-            })
-            .filter((v) => v)
-            .sort((a, b) => a.distance - b.distance);
-          const nearest = distanceStation[0];
-          // cập nhật lại trạm nếu xe nằm trong trạm đó
-          if (nearest.distance <= 20) {
-            bicycle.stationId = nearest.id;
-            await getRepository(Bicycle).save(bicycle);
-          }
-        }
-      }
-    } catch (error) {
-      console.log('🛑️ ~ Errors [queueSyncLockNearStation]', error);
-    }
-  }
-
   async queueCheckLockOpenByRent(IMEI: string) {
     for (let i = 0; i < 5; i++) {
-      await getLockCommand({
-        command: '/status',
-        IMEI: IMEI,
-        httpService: this.httpService,
-        method: 'post',
-        isNewModel: true,
-      });
+      await this.lockCommandService.status(IMEI);
 
       await promiseDelay2s();
     }
@@ -1847,22 +1437,10 @@ export class LockService implements OnModuleInit {
   }
 
   async queueCheckLockOpenByTemporary(IMEI: string) {
-    await getLockCommand({
-      command: '/unlock',
-      IMEI: IMEI,
-      httpService: this.httpService,
-      method: 'post',
-      isNewModel: true,
-    });
+    await this.lockCommandService.unlock(IMEI);
 
     for (let i = 0; i < 5; i++) {
-      await getLockCommand({
-        command: '/status',
-        IMEI: IMEI,
-        httpService: this.httpService,
-        method: 'post',
-        isNewModel: true,
-      });
+      await this.lockCommandService.status(IMEI);
 
       await promiseDelay2s();
       const lock = await this.lockRepository.findOne({ where: { IMEI } });

@@ -31,7 +31,6 @@ import {
   Repository,
   SelectQueryBuilder,
 } from 'typeorm';
-import { getLockCommand } from '@common/utils/lock-command';
 import { Status } from '../bicycle/bicycle.constants';
 import Organization from '../organization/entities/organization.entity';
 import { RedisService } from '@shared/redis/redis.service';

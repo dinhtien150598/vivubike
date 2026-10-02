@@ -3,8 +3,6 @@ import { LockWebhookGuard } from '@common/guards/lock-webhook.guard';
 import { Ctx, EventPattern, Payload, RmqContext } from '@nestjs/microservices';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { CreateLockMessageDto } from './dto/create-lock-message.dto';
-import { QueueSyncLockNearStationDto } from './dto/queue-sync-lock-near-station.dto';
-import { QueueUpdateStatusBicycleRentDto } from './dto/queue-update-status-bicycle-rent.dto';
 import { LockService } from './lock.service';
 
 @ApiTags('lock')
@@ -57,37 +55,6 @@ export class LockController {
     }
   }
 
-  @EventPattern('position_interval_renting')
-  async positionIntervalRenting(
-    @Payload() payload: { IMEI: string },
-    @Ctx() context: RmqContext,
-  ) {
-    try {
-      await this.lockService.setPositionIntervalRenting(payload.IMEI);
-      this.ack(context);
-    } catch (error) {
-      console.log(
-        '[EventPattern-position_interval_renting]🛑️ ~ Errors ',
-        error,
-      );
-      this.drop(context);
-    }
-  }
-
-  @EventPattern('position_interval_locked')
-  async positionIntervalLocked(
-    @Payload() payload: { IMEI: string },
-    @Ctx() context: RmqContext,
-  ) {
-    try {
-      await this.lockService.setPositionIntervalLocked(payload.IMEI);
-      this.ack(context);
-    } catch (error) {
-      console.log('[EventPattern-position_interval_locked]🛑️ ~ Errors ', error);
-      this.drop(context);
-    }
-  }
-
   @EventPattern('position_interval_endrent')
   async positionIntervalEndrent(
     @Payload() payload: { IMEI: string },
@@ -120,7 +87,7 @@ export class LockController {
       this.ack(context);
     } catch (error) {
       console.log(
-        '[EventPattern-position_interval_endrent]🛑️ ~ Errors ',
+        '[EventPattern-schedule_warning_end_rent]🛑️ ~ Errors ',
         error,
       );
       this.drop(context);
@@ -149,60 +116,6 @@ export class LockController {
     }
   }
 
-  // using rabbitmq for save status lock
-  // @EventPattern('sync_status_message_lock')
-  // async queueSyncStatusMessageLock(
-  //   @Payload() payload: CreateLockMessageDto,
-  //   @Ctx() context: RmqContext,
-  // ) {
-  //   try {
-  //     const rs = await this.lockService.queueSyncStatusMessageLock(payload);
-  //     this.ack(context);
-  //   } catch (error) {
-  //     console.log(
-  //       '[EventPattern-sync_status_message_lock]🛑️ ~ Errors ',
-  //       error,
-  //     );
-  //     this.drop(context);
-  //   }
-  // }
-
-  // using rabbitmq for save status lock
-  @EventPattern('queue_update_status_bicycle_rent')
-  async queueUpdateStatusBicycleAndRent(
-    @Payload() payload: QueueUpdateStatusBicycleRentDto,
-    @Ctx() context: RmqContext,
-  ) {
-    try {
-      const rs = await this.lockService.queueUpdateStatusBicycleRent(payload);
-      this.ack(context);
-    } catch (error) {
-      console.log(
-        '[EventPattern-queue_update_status_bicycle_rent]🛑️ ~ Errors ',
-        error,
-      );
-      this.drop(context);
-    }
-  }
-
-  // using rabbitmq for save status lock
-  @EventPattern('queue_sync_lock_near_station')
-  async queueSyncLockNearStation(
-    @Payload() payload: QueueSyncLockNearStationDto,
-    @Ctx() context: RmqContext,
-  ) {
-    try {
-      const rs = await this.lockService.queueSyncLockNearStation(payload);
-      this.ack(context);
-    } catch (error) {
-      console.log(
-        '[EventPattern-queue_sync_lock_near_station]🛑️ ~ Errors ',
-        error,
-      );
-      this.drop(context);
-    }
-  }
-
   @EventPattern('check_lock_open_by_rent')
   async queueCheckLockOpenByRent(
     @Payload() payload: { IMEI: string },
@@ -212,10 +125,7 @@ export class LockController {
       await this.lockService.queueCheckLockOpenByRent(payload.IMEI);
       this.ack(context);
     } catch (error) {
-      console.log(
-        '[EventPattern-position_interval_scan_qr]🛑️ ~ Errors ',
-        error,
-      );
+      console.log('[EventPattern-check_lock_open_by_rent]🛑️ ~ Errors ', error);
       this.drop(context);
     }
   }
@@ -230,7 +140,7 @@ export class LockController {
       this.ack(context);
     } catch (error) {
       console.log(
-        '[EventPattern-position_interval_scan_qr]🛑️ ~ Errors ',
+        '[EventPattern-check_lock_open_by_temporary]🛑️ ~ Errors ',
         error,
       );
       this.drop(context);

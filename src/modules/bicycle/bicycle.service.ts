@@ -18,7 +18,6 @@ import Station from '@modules/station/entities/station.entity';
 import { StationService } from '@modules/station/station.service';
 import User from '@modules/user/entities/user.entity';
 import { WalletService } from '@modules/user/wallet.service';
-import { HttpService } from '@nestjs/axios';
 import {
   BadRequestException,
   forwardRef,
@@ -62,7 +61,7 @@ import { RentTrace } from '../rent/entities/rent-trace.entity';
 import TicketUser from '../ticket/entities/ticketUser.entity';
 import { TicketType } from '../ticket/ticket.constant';
 import { TicketService } from '../ticket/ticket.service';
-import { getLockCommand } from '@common/utils/lock-command';
+import { LockCommandService } from '@shared/lock-command/lock-command.service';
 import { BATTERY_READY_TO_USE, ProtocolLock } from './../lock/lock.constant';
 import { LockService } from './../lock/lock.service';
 import { bicycleStatusReadyRent, Status } from './bicycle.constants';
@@ -75,7 +74,6 @@ import { UnlockBicycleDto } from './dto/unlock-bicycle.dto';
 import { UpdateBicycleDto } from './dto/update-bicycle.dto';
 import Bicycle from './entities/bicycle.entity';
 import { SystemConfig } from '../system-config/entities/system-config.entity';
-import { LIST_IMEI_SETUP_BEACON } from '@common/constants/beacon';
 import { GetLogHistoryDto } from './dto/get-log-history.dto';
 import { RedisService } from '@shared/redis/redis.service';
 
@@ -94,7 +92,7 @@ export class BicycleService {
     private readonly stationService: StationService,
     @Inject(forwardRef(() => RentService))
     private readonly rentService: RentService,
-    private readonly httpService: HttpService,
+    private readonly lockCommandService: LockCommandService,
     private readonly logsService: LogsService,
     private readonly lockService: LockService,
     private readonly ticketService: TicketService,
@@ -379,13 +377,7 @@ export class BicycleService {
       /**
        * @TODO :turn on beacon scan lock (if lock in startion)
        */
-      await getLockCommand({
-        IMEI: lock.IMEI,
-        httpService: this.httpService,
-        command: '/beacon/search-again',
-        method: 'get',
-        isNewModel: true,
-      });
+      await this.lockCommandService.beaconSearchAgain(lock.IMEI);
 
       const diffTimeHeartBeatSent = dayjs().diff(
         dayjs(lock.lastHeartbeatSent).toDate(),
@@ -517,13 +509,7 @@ export class BicycleService {
     });
 
     if (diffTime > 15 || !lock.lat || !lock.long) {
-      await getLockCommand({
-        command: '/status',
-        IMEI: lock.IMEI,
-        httpService: this.httpService,
-        method: 'post',
-        isNewModel: true,
-      });
+      await this.lockCommandService.status(lock.IMEI);
       const message: string = await this.i18n.t('rent.lockNoResponse', {
         lang,
       });
@@ -655,13 +641,7 @@ export class BicycleService {
         diffTimeBeacon > 15
       ) {
         if (diffTimeBeacon > 15 && gLock.lastBeaconSent) {
-          await getLockCommand({
-            IMEI: lock.IMEI,
-            httpService: this.httpService,
-            command: '/beacon/search-again',
-            method: 'get',
-            isNewModel: true,
-          });
+          await this.lockCommandService.beaconSearchAgain(lock.IMEI);
 
           nRentTrace.message = 'Không tìm thấy gói tin beacon (<= 15p)';
           nRentTrace.status = StatusRentTrace.FAIL;

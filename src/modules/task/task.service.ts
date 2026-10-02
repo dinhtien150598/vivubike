@@ -1,13 +1,12 @@
 import { getRepository } from '@common/utils/legacy-repository';
-import { HttpService } from '@nestjs/axios';
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import * as dayjs from 'dayjs';
 import { Brackets, EntityManager, In, LessThan } from 'typeorm';
 import { SYSTEM_CONFIG } from '@common/constants/system-config.constant';
 import { JobRegisterName } from '@common/constants/task.constant';
-import { getDistance, promiseDelay100ms } from '@common/utils/common';
-import { getLockCommand } from '@common/utils/lock-command';
+import { getDistance } from '@common/utils/common';
+import { LockCommandService } from '@shared/lock-command/lock-command.service';
 import { Status } from '../bicycle/bicycle.constants';
 import Bicycle from '../bicycle/entities/bicycle.entity';
 import JobRegister from '../job-register/entities/job-register.entity';
@@ -31,7 +30,7 @@ export class TaskService implements OnModuleInit {
   private readonly MoMo = new MoMoPayment();
 
   constructor(
-    private readonly httpService: HttpService,
+    private readonly lockCommandService: LockCommandService,
     private readonly logsService: LogsService,
     private readonly paymentService: PaymentService,
     private readonly systemConfigService: SystemConfigService,
@@ -79,8 +78,8 @@ export class TaskService implements OnModuleInit {
    * + Khóa ngoài bán kính -> 3p/lần
    */
   @Cron('55 */3 * * * *')
-  async positionIntervalRengting() {
-    this.logger.debug('Cron positionIntervalRengting');
+  async positionIntervalNearStation() {
+    this.logger.debug('Cron positionIntervalNearStation');
     const start = Date.now();
     const rentBicycle: Bicycle[] = await getRepository(Bicycle)
       .createQueryBuilder('bicycle')
@@ -160,13 +159,10 @@ export class TaskService implements OnModuleInit {
               SYSTEM_CONFIG.second_position_interval_scan_qr;
             lengthLockProcess += 1;
 
-            await getLockCommand({
-              command: `/position-interval/${second_position_interval_scan_qr}`,
-              IMEI: lock.IMEI,
-              httpService: this.httpService,
-              method: 'post',
-              isNewModel: true,
-            });
+            await this.lockCommandService.positionInterval(
+              lock.IMEI,
+              second_position_interval_scan_qr,
+            );
           }
         }
       }

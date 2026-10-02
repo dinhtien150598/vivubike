@@ -17,7 +17,6 @@ import { TicketService } from '@modules/ticket/ticket.service';
 import User from '@modules/user/entities/user.entity';
 import { UserService } from '@modules/user/user.service';
 import { WalletService } from '@modules/user/wallet.service';
-import { HttpService } from '@nestjs/axios';
 import {
   BadRequestException,
   HttpStatus,
@@ -59,7 +58,7 @@ import { Log } from '../logs/entities/log.entity';
 import { LogsService } from '../logs/logs.service';
 import Organization from '../organization/entities/organization.entity';
 import Admin from '@modules/admin/entities/admin.entity';
-import { getLockCommand } from '@common/utils/lock-command';
+import { LockCommandService } from '@shared/lock-command/lock-command.service';
 import { EndRentDto } from './dto/end-rent.dto';
 import { ListRentDto, SortByRent } from './dto/list-rent.dto';
 import {
@@ -89,7 +88,6 @@ import { SystemConfig } from '../system-config/entities/system-config.entity';
 import { SocketGateway } from '@shared/socket/socket.gateway';
 import { TicketStatus, TicketType } from '../ticket/ticket.constant';
 import { ListAllRentCompletedDto } from './dto/list-all-rent-completed.dto';
-import { LIST_IMEI_SETUP_BEACON } from '@common/constants/beacon';
 import { getMessaging } from 'firebase-admin/messaging';
 import Report from '../report/entities/report.entity';
 
@@ -115,7 +113,7 @@ export class RentService {
     @InjectEntityManager()
     private readonly userService: UserService,
     private readonly walletService: WalletService,
-    private readonly httpService: HttpService,
+    private readonly lockCommandService: LockCommandService,
     private readonly logsService: LogsService,
     @InjectRepository(RentTrace)
     private rentTraceRepo: Repository<RentTrace>,
@@ -329,13 +327,7 @@ export class RentService {
 
     try {
       if (isNewModel) {
-        await getLockCommand({
-          IMEI: lock.IMEI,
-          httpService: this.httpService,
-          command: '/beacon/search-again',
-          method: 'get',
-          isNewModel: true,
-        });
+        await this.lockCommandService.beaconSearchAgain(lock.IMEI);
         // position interval for end rent
         this.logger.log(
           `Emit [position_interval_endrent] IMEI: [${lock.IMEI || ''}]`,
@@ -1362,13 +1354,7 @@ export class RentService {
       if (rent.status === RentStatus.PENDING_RENT) {
         const lock = rent.bicycle.locks[0];
         // gọi mở khoá xe
-        await getLockCommand({
-          command: '/unlock',
-          IMEI: lock.IMEI,
-          httpService: this.httpService,
-          method: 'post',
-          isNewModel: true,
-        });
+        await this.lockCommandService.unlock(lock.IMEI);
 
         // max time: 15s
         let isUnlockSuccess = false;
