@@ -345,7 +345,9 @@ export class AuthService {
       },
     });
 
-    const systemConfig = await getRepository(SystemConfig).findOne({});
+    const systemConfig = await getRepository(SystemConfig).findOne({
+      where: {},
+    });
     if (
       phoneOtp &&
       dayjs().diff(dayjs(phoneOtp?.timeSent).toDate(), 'second') <=
@@ -452,7 +454,9 @@ export class AuthService {
 
       // Enforce the wrong-attempt limit HERE (it was only checked at
       // send time, leaving the verify endpoint open to brute force).
-      const systemConfig = await getRepository(SystemConfig).findOne({});
+      const systemConfig = await getRepository(SystemConfig).findOne({
+        where: {},
+      });
       if (otpCode.wrongCount >= (systemConfig?.count_wrong_otp ?? 5)) {
         const message: string = await this.i18n.t('otpSession.enterWrongOtp', {
           lang,
@@ -691,7 +695,9 @@ export class AuthService {
 
       // Enforce the wrong-attempt limit HERE (it was only checked at
       // send time, leaving the verify endpoint open to brute force).
-      const systemConfig = await getRepository(SystemConfig).findOne({});
+      const systemConfig = await getRepository(SystemConfig).findOne({
+        where: {},
+      });
       if (otpCode.wrongCount >= (systemConfig?.count_wrong_otp ?? 5)) {
         const message: string = await this.i18n.t('otpSession.enterWrongOtp', {
           lang,

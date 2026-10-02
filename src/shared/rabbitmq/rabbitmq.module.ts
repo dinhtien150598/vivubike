@@ -22,11 +22,12 @@ import { RABBITMQ_CLIENT } from './rabbitmq.constants';
           options: {
             urls: [rabbitmqUrl],
             queue: queueName,
-            noAck: false,
-            queueOptions: {
-              durable: true,
-              persistent: true,
-            },
+            // NOTE: no noAck / queueOptions here — the server (main.ts
+            // connectMicroservice) owns the queue and its manual acks.
+            // Passing noAck:false down makes the client's internal
+            // reply consumer use manual acks, which RabbitMQ rejects
+            // on amq.rabbitmq.reply-to (406 "reply consumer cannot
+            // acknowledge") and crashed the process on first publish.
           },
         });
       },

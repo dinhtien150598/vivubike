@@ -15,6 +15,7 @@ import { i18nValidationErrorFactory } from 'nestjs-i18n';
 import { AppModule } from './app.module';
 import { LoggerInterceptor } from '@common/interceptors/logger.interceptor';
 import { EnvelopeI18nValidationExceptionFilter } from '@common/utils/i18n-validation-exception.filter';
+import { RABBITMQ_CLIENT } from '@shared/rabbitmq/rabbitmq.constants';
 
 // Firebase credentials are gitignored; without them the API still
 // boots — only FCM push / phone auth / Storage features are disabled.
@@ -107,11 +108,31 @@ async function bootstrap(): Promise<void> {
       noAck: false,
       queueOptions: {
         durable: true,
-        persistent: true,
       },
     },
   });
   app.startAllMicroservices();
+
+  // Connect the publisher eagerly: a lazy first-connect mid-traffic
+  // raced its reply consumer and crashed the process (406 "reply
+  // consumer cannot acknowledge"). Errors are logged, not fatal —
+  // amqp-connection-manager reconnects on its own.
+  const publisher = app.get(RABBITMQ_CLIENT);
+  try {
+    await publisher.connect();
+    const channelWrapper = (
+      publisher as unknown as {
+        channelWrapper?: { on: (ev: string, cb: (e: Error) => void) => void };
+      }
+    ).channelWrapper;
+    channelWrapper?.on('error', (err) =>
+      Logger.error(`RMQ publisher channel error: ${err.message}`),
+    );
+  } catch (err) {
+    Logger.error(
+      `RMQ publisher initial connect failed (will retry on first emit): ${err?.message}`,
+    );
+  }
 
   await app.listen(port);
   if (appEnv === 'production') {
