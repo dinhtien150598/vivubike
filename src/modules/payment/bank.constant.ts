@@ -1,7 +1,10 @@
 import 'dotenv/config';
 import { PaymentType } from './payment.constant';
 
-const webId = +process.env.VTCPAY_WEBID;
+// NaN-safe: CI/seeds run without VTCPAY_WEBID — the column is nullable.
+const webId = Number.isFinite(+process.env.VTCPAY_WEBID)
+  ? +process.env.VTCPAY_WEBID
+  : null;
 const receiverAccount = process.env.VTCPAY_RECEIVER_ACCOUNT;
 
 export interface IPaymentMethod {
