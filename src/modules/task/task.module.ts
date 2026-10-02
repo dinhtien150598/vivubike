@@ -5,7 +5,6 @@ import { PaymentModule } from '../payment/payment.module';
 import { SystemConfigModule } from '../system-config/system-config.module';
 import { TaskController } from './task.controller';
 import { TaskService } from './task.service';
-import { JobRegisterModule } from '../job-register/job-register.module';
 import { RedisModule } from '@shared/redis/redis.module';
 
 @Module({
@@ -17,7 +16,6 @@ import { RedisModule } from '@shared/redis/redis.module';
     LogsModule,
     PaymentModule,
     SystemConfigModule,
-    JobRegisterModule,
     RedisModule,
   ],
   controllers: [TaskController],

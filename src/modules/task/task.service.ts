@@ -1,16 +1,13 @@
 import { getRepository } from '@common/utils/legacy-repository';
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import * as dayjs from 'dayjs';
 import { Brackets, EntityManager, In, LessThan } from 'typeorm';
 import { SYSTEM_CONFIG } from '@common/constants/system-config.constant';
-import { JobRegisterName } from '@common/constants/task.constant';
 import { getDistance } from '@common/utils/common';
 import { LockCommandService } from '@shared/lock-command/lock-command.service';
 import { Status } from '../bicycle/bicycle.constants';
 import Bicycle from '../bicycle/entities/bicycle.entity';
-import JobRegister from '../job-register/entities/job-register.entity';
-import { JobRegisterService } from '../job-register/job-register.service';
 import Lock from '../lock/entities/lock.entity';
 import { Log } from '../logs/entities/log.entity';
 import { LogsService } from '../logs/logs.service';
@@ -23,8 +20,15 @@ import { SystemConfigService } from '../system-config/system-config.service';
 import { SystemConfig } from '../system-config/entities/system-config.entity';
 import Station from '../station/entities/station.entity';
 
+/**
+ * Legacy @Cron housekeeping (GPS interval near stations, log retention).
+ * The trip lifecycle jobs (warning-end-rent, position interval reset,
+ * auto-cancel/overtime sweeps) moved to BullMQ in Phase 1 — see
+ * rent/trip-maintenance.service. The job_register DB table is no longer
+ * seeded or read; the table itself stays (schema compatibility).
+ */
 @Injectable()
-export class TaskService implements OnModuleInit {
+export class TaskService {
   private readonly logger = new Logger(TaskService.name);
   private readonly VTCPay = new VTCPayPayment();
   private readonly MoMo = new MoMoPayment();
@@ -34,39 +38,8 @@ export class TaskService implements OnModuleInit {
     private readonly logsService: LogsService,
     private readonly paymentService: PaymentService,
     private readonly systemConfigService: SystemConfigService,
-    private readonly jobRegisterService: JobRegisterService,
     private readonly redisService: RedisService,
   ) {}
-
-  // ======= init ============
-  async onModuleInit() {
-    await this.initJobRegister();
-  }
-
-  async initJobRegister() {
-    const listJobName = Object.keys(JobRegisterName);
-    await Promise.all(
-      listJobName.map(async (key) => {
-        const name = JobRegisterName[key];
-        const job = await getRepository(JobRegister).findOne({
-          where: { name },
-        });
-
-        if (!job) {
-          const nJob = new JobRegister();
-          nJob.name = name;
-          nJob.is_process = false;
-          nJob.processAt = null;
-
-          await getRepository(JobRegister).save(nJob);
-
-          return;
-        }
-
-        return;
-      }),
-    );
-  }
 
   // ========== job ===================
   /**

@@ -1,0 +1,300 @@
+import { SYSTEM_CONFIG } from '@common/constants/system-config.constant';
+import { getRepository } from '@common/utils/legacy-repository';
+import { NotificationService } from '@modules/notification/notification.service';
+import { SystemConfig } from '@modules/system-config/entities/system-config.entity';
+import { WalletService } from '@modules/user/wallet.service';
+import { LockCommandService } from '@shared/lock-command/lock-command.service';
+import {
+  JOB_AUTO_CANCEL_SWEEP,
+  JOB_AUTO_END_OVERTIME_SWEEP,
+  JOB_POSITION_INTERVAL_RESET,
+  JOB_WARNING_END_RENT,
+  QUEUE_MAINTENANCE,
+  QUEUE_TRIP_JOBS,
+} from '@shared/queue/queue.constants';
+import { QueueService } from '@shared/queue/queue.service';
+import {
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
+} from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import * as dayjs from 'dayjs';
+import { Job, Worker } from 'bullmq';
+import { Brackets, Repository } from 'typeorm';
+import { I18nService } from 'nestjs-i18n';
+import Rent from './entities/rent.entity';
+import { RentStatus } from './rent.constant';
+import { RentService } from './rent.service';
+import { TripService } from './trip.service';
+
+/** Task 1.2 — auto-cancel sweep cadence. */
+const SWEEP_AUTO_CANCEL_INTERVAL_MS = 60_000;
+/** Task 1.4 — auto-end-overtime sweep cadence. */
+const SWEEP_AUTO_END_OVERTIME_INTERVAL_MS = 5 * 60_000;
+/** Task 1.3 — a lock without a heartbeat for this long is dead. */
+const LOCK_DEAD_AFTER_MINUTES = 15;
+
+/**
+ * Phase-1 money protection: the BullMQ WORKER + sweeper fleet.
+ *
+ * - QUEUE_MAINTENANCE repeatable jobs drive the periodic sweeps:
+ *     JOB_AUTO_CANCEL_SWEEP (tasks 1.2+1.3) — cancel stuck PENDING_RENTs
+ *     (overdue or riding a dead lock); money behavior = cancelPendingRent's
+ *     transaction, shared via TripService.systemCancelPendingRent.
+ *     JOB_AUTO_END_OVERTIME_SWEEP (task 1.4) — end overtime trips;
+ *     money behavior = manualEndRent's transaction, shared via
+ *     TripService.systemEndOvertime.
+ * - QUEUE_TRIP_JOBS one-shot delayed jobs (task 1.6, migrated from the
+ *     in-memory JobRegister): JOB_WARNING_END_RENT and
+ *     JOB_POSITION_INTERVAL_RESET.
+ *
+ * Workers only start when this deployment runs background jobs
+ * (CRONJOB !== 'false') — same contract as TaskModule/NoCronJobModule.
+ */
+@Injectable()
+export class TripMaintenanceService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(TripMaintenanceService.name);
+  private workers: Worker[] = [];
+
+  constructor(
+    private readonly queueService: QueueService,
+    @InjectRepository(Rent)
+    private rentRepository: Repository<Rent>,
+    private readonly rentService: RentService,
+    private readonly tripService: TripService,
+    private readonly walletService: WalletService,
+    private readonly notificationService: NotificationService,
+    private readonly i18n: I18nService,
+    private readonly lockCommandService: LockCommandService,
+  ) {}
+
+  async onModuleInit(): Promise<void> {
+    if (process.env.CRONJOB === 'false') {
+      this.logger.log(
+        '[trip-maintenance] CRONJOB=false — workers disabled in this deployment',
+      );
+      return;
+    }
+
+    this.startWorkers();
+
+    // Idempotent on re-boot (stable repeat jobIds dedupe in BullMQ).
+    await this.queueService.ensureRepeatable(
+      QUEUE_MAINTENANCE,
+      JOB_AUTO_CANCEL_SWEEP,
+      SWEEP_AUTO_CANCEL_INTERVAL_MS,
+    );
+    await this.queueService.ensureRepeatable(
+      QUEUE_MAINTENANCE,
+      JOB_AUTO_END_OVERTIME_SWEEP,
+      SWEEP_AUTO_END_OVERTIME_INTERVAL_MS,
+    );
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    await Promise.all(this.workers.map((worker) => worker.close()));
+    this.workers = [];
+  }
+
+  private startWorkers(): void {
+    // Same redis config as QueueService (REDIS_HOST/PORT/PASSWORD envs).
+    const connection = {
+      host: process.env.REDIS_HOST,
+      port: Number(process.env.REDIS_PORT) || 6379,
+      password: process.env.REDIS_PASSWORD || undefined,
+    };
+
+    const maintenanceWorker = new Worker(
+      QUEUE_MAINTENANCE,
+      async (job: Job) => {
+        try {
+          switch (job.name) {
+            case JOB_AUTO_CANCEL_SWEEP:
+              return await this.sweepStuckRents();
+            case JOB_AUTO_END_OVERTIME_SWEEP:
+              return await this.sweepOvertime();
+            default:
+              this.logger.warn(
+                `[${QUEUE_MAINTENANCE}] unknown job name: ${job.name}`,
+              );
+              return;
+          }
+        } catch (error) {
+          this.logger.error(
+            `[${QUEUE_MAINTENANCE}] job ${job.name}#${job.id} failed: ${error?.message}`,
+            error?.stack,
+          );
+          throw error; // BullMQ marks it failed — the repeatable re-fires
+        }
+      },
+      { connection, concurrency: 1, lockDuration: 120_000 },
+    );
+
+    const tripJobsWorker = new Worker(
+      QUEUE_TRIP_JOBS,
+      async (job: Job) => {
+        try {
+          switch (job.name) {
+            case JOB_WARNING_END_RENT:
+              return await this.tripService.processWarningEndRent(
+                Number(job.data.userId),
+                Number(job.data.rentId),
+              );
+            case JOB_POSITION_INTERVAL_RESET:
+              return await this.processPositionIntervalReset(job);
+            default:
+              this.logger.warn(
+                `[${QUEUE_TRIP_JOBS}] unknown job name: ${job.name}`,
+              );
+              return;
+          }
+        } catch (error) {
+          this.logger.error(
+            `[${QUEUE_TRIP_JOBS}] job ${job.name}#${job.id} failed: ${error?.message}`,
+            error?.stack,
+          );
+          throw error; // BullMQ retry/backoff
+        }
+      },
+      { connection, concurrency: 10 },
+    );
+
+    this.workers = [maintenanceWorker, tripJobsWorker];
+    for (const worker of this.workers) {
+      // without a listener a worker 'error' event would crash the process
+      worker.on('error', (error) =>
+        this.logger.error(`[worker ${worker.name}] ${error?.message}`),
+      );
+    }
+    this.logger.log(
+      '[trip-maintenance] workers started (trip-maintenance + trip-jobs)',
+    );
+  }
+
+  /**
+   * Tasks 1.2 + 1.3 — one query, two cancel reasons. Candidates are
+   * PENDING_RENT rents that are either
+   *  (a) older than minute_cancel_pending_rent (unlock never confirmed),
+   *  (b) riding a lock offline for >15 min, or (c) riding a lock that
+   * never sent a heartbeat at all. Money behavior is exactly the
+   * user-facing cancelPendingRent transaction (refund ticket price +
+   * CANCEL_PENDING_RENT bill + bicycle back to LOCKED), run through
+   * TripService.systemCancelPendingRent.
+   */
+  async sweepStuckRents(): Promise<void> {
+    const systemConfig = await getRepository(SystemConfig).findOne({
+      where: {},
+    });
+    const minutesCancelPendingRent =
+      systemConfig?.minute_cancel_pending_rent ||
+      SYSTEM_CONFIG.minute_cancel_pending_rent;
+    const overdueBefore = dayjs()
+      .subtract(minutesCancelPendingRent, 'minute')
+      .toDate();
+    const heartbeatBefore = dayjs()
+      .subtract(LOCK_DEAD_AFTER_MINUTES, 'minute')
+      .toDate();
+
+    const candidates: Rent[] = await this.rentRepository
+      .createQueryBuilder('rent')
+      .leftJoinAndSelect('rent.bicycle', 'bicycle')
+      .leftJoinAndSelect('bicycle.locks', 'lock')
+      .where('rent.status = :status', { status: RentStatus.PENDING_RENT })
+      .andWhere(
+        new Brackets((qb) => {
+          qb.where('rent.startTime <= :overdueBefore', { overdueBefore })
+            .orWhere('lock."lastHeartbeatSent" < :heartbeatBefore', {
+              heartbeatBefore,
+            })
+            .orWhere('lock."lastHeartbeatSent" IS NULL');
+        }),
+      )
+      .getMany();
+
+    if (!candidates.length) return;
+    this.logger.log(
+      `[auto-cancel-sweep] ${candidates.length} stuck PENDING_RENT candidate(s)`,
+    );
+
+    for (const rent of candidates) {
+      const lock = rent.bicycle?.locks?.[0];
+      const heartbeatAt = lock?.lastHeartbeatSent
+        ? dayjs(lock.lastHeartbeatSent)
+        : null;
+      const reason =
+        !heartbeatAt || heartbeatAt.isBefore(heartbeatBefore)
+          ? 'auto-cancel lock offline'
+          : 'auto-cancel overdue';
+
+      try {
+        await this.tripService.systemCancelPendingRent(rent.id, reason);
+      } catch (error) {
+        // one bad rent must not block the rest of the sweep — the next
+        // sweep picks it again (at-least-once)
+        this.logger.error(
+          `[auto-cancel-sweep] rent ${rent.id} (${reason}) failed: ${error?.message}`,
+        );
+      }
+    }
+  }
+
+  /**
+   * Task 1.4 — candidates are ACTIVE/TEMPORARY rents whose elapsed time
+   * passed ticket.minutesForOriginalPrice + AUTO_END_OVERTIME_GRACE_MINUTES
+   * (default 60). Money behavior is exactly the manualEndRent transaction
+   * (actor = system), run through TripService.systemEndOvertime.
+   */
+  async sweepOvertime(): Promise<void> {
+    const graceMinutes = Number(
+      process.env.AUTO_END_OVERTIME_GRACE_MINUTES || 60,
+    );
+
+    const candidates: Rent[] = await this.rentRepository
+      .createQueryBuilder('rent')
+      .leftJoinAndSelect('rent.ticket', 'ticketUser')
+      .leftJoinAndSelect('ticketUser.ticket', 'ticket')
+      .leftJoinAndSelect('rent.bicycle', 'bicycle')
+      .leftJoinAndSelect('bicycle.locks', 'lock')
+      .where('rent.status IN (:...statuses)', {
+        statuses: [RentStatus.ACTIVE, RentStatus.TEMPORARY],
+      })
+      .andWhere(
+        `NOW() - rent.startTime > (ticket."minutesForOriginalPrice" + :graceMinutes) * interval '1 minute'`,
+        { graceMinutes },
+      )
+      .getMany();
+
+    if (!candidates.length) return;
+    this.logger.log(
+      `[auto-end-overtime-sweep] ${candidates.length} overtime candidate(s)`,
+    );
+
+    for (const rent of candidates) {
+      try {
+        await this.tripService.systemEndOvertime(rent.id);
+      } catch (error) {
+        this.logger.error(
+          `[auto-end-overtime-sweep] rent ${rent.id} failed: ${error?.message}`,
+        );
+      }
+    }
+  }
+
+  /**
+   * JOB_POSITION_INTERVAL_RESET processor — resets a lock's GPS report
+   * interval back to the given seconds (riding default 180).
+   */
+  private async processPositionIntervalReset(job: Job): Promise<void> {
+    const imei = String(job.data.imei);
+    const seconds = Number(job.data.seconds) || 180;
+
+    const resp = await this.lockCommandService.positionInterval(imei, seconds);
+    if (!resp.success) {
+      throw new Error(
+        `position-interval reset failed for IMEI ${imei}: ${resp.error}`,
+      );
+    }
+  }
+}

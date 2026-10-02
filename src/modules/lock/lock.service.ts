@@ -33,8 +33,12 @@ import * as QRCode from 'qrcode';
 import { Brackets, Not, Repository, SelectQueryBuilder } from 'typeorm';
 import { SYSTEM_CONFIG } from '@common/constants/system-config.constant';
 import { LockCommandService } from '@shared/lock-command/lock-command.service';
+import {
+  JOB_POSITION_INTERVAL_RESET,
+  QUEUE_TRIP_JOBS,
+} from '@shared/queue/queue.constants';
+import { QueueService } from '@shared/queue/queue.service';
 import SIM from '@modules/admin/sim/entities/sim.entity';
-import { JobRegisterService } from '../job-register/job-register.service';
 import { Log } from '../logs/entities/log.entity';
 import Station from '../station/entities/station.entity';
 import { SystemConfigService } from '../system-config/system-config.service';
@@ -65,7 +69,7 @@ export class LockService implements OnModuleInit {
     private readonly i18n: I18nService,
     private readonly httpService: HttpService,
     private readonly lockCommandService: LockCommandService,
-    private readonly jobRegisterService: JobRegisterService,
+    private readonly queueService: QueueService,
     private readonly systemConfigService: SystemConfigService,
     @Inject(RABBITMQ_CLIENT)
     private client: ClientProxy,
@@ -1056,6 +1060,12 @@ export class LockService implements OnModuleInit {
   }
 
   // ====== Queue/cron ===========
+  /**
+   * Task 1.6 — the follow-up reset moved from the in-memory JobRegister
+   * cron to a one-shot BullMQ delayed job on QUEUE_TRIP_JOBS (dedupe via
+   * stable jobId): it now survives restarts and multi-instance deploys.
+   * The immediate fast-interval HTTP send below stays as-is.
+   */
   async registerJobPositionIntervalScanQr(IMEI: string) {
     const systemConfig = await this.systemConfigService.findOne();
     const minute_position_interval_scan_qr =
@@ -1064,38 +1074,55 @@ export class LockService implements OnModuleInit {
     const second_position_interval_scan_qr =
       systemConfig.second_position_interval_scan_qr ||
       SYSTEM_CONFIG.second_position_interval_scan_qr;
-    const jobName = `position-interval-${IMEI}`;
-    const existedJob = this.jobRegisterService.existedJob(jobName);
-    if (existedJob) return;
 
     const respPositionInterval = await this.lockCommandService.positionInterval(
       IMEI,
       second_position_interval_scan_qr,
     );
     if (!respPositionInterval.success) return;
-    const dateAfter = dayjs()
-      .add(minute_position_interval_scan_qr, 'minute')
-      .toDate();
-    const getSecond = dayjs(dateAfter).second();
-    const getMinute = dayjs(dateAfter).minute();
-    const getHour = dayjs(dateAfter).hour();
-    const cronTime = `${getSecond} ${getMinute} ${getHour} * * *`;
-    this.jobRegisterService.createScheduledJob(
-      jobName,
-      cronTime,
-      async () => await this.stopPositionIntervalScanQr(jobName, IMEI),
-    );
+
+    // reset the interval back to the riding default after the configured
+    // window (one-shot — no cron removal needed)
+    await this.queueService
+      .addJob(
+        QUEUE_TRIP_JOBS,
+        JOB_POSITION_INTERVAL_RESET,
+        { imei: IMEI, seconds: SYSTEM_CONFIG.second_position_interval_reting },
+        {
+          delay: minute_position_interval_scan_qr * 60_000,
+          jobId: `position-interval-scanqr-${IMEI}`,
+          removeOnComplete: true,
+          attempts: 3,
+          backoff: { type: 'exponential', delay: 30_000 },
+        },
+      )
+      .catch((error) =>
+        this.logger.warn(
+          `[registerJobPositionIntervalScanQr] queue reset job for IMEI ${IMEI} failed: ${error?.message}`,
+        ),
+      );
 
     return;
   }
 
-  async stopPositionIntervalScanQr(jobName: string, IMEI: string) {
+  /**
+   * Task 1.6 — the reset now travels as a BullMQ job enqueued
+   * immediately (the processor sends positionInterval(imei, 180));
+   * there is no cron left to remove since BullMQ delayed jobs are
+   * one-shot.
+   */
+  async stopPositionIntervalScanQr(IMEI: string) {
     // tắt interval
-    await this.lockCommandService.positionInterval(
-      IMEI,
-      SYSTEM_CONFIG.second_position_interval_reting,
+    await this.queueService.addJob(
+      QUEUE_TRIP_JOBS,
+      JOB_POSITION_INTERVAL_RESET,
+      { imei: IMEI, seconds: SYSTEM_CONFIG.second_position_interval_reting },
+      {
+        removeOnComplete: true,
+        attempts: 3,
+        backoff: { type: 'exponential', delay: 30_000 },
+      },
     );
-    this.jobRegisterService.removeScheduledJob(jobName);
   }
 
   async registerJobPositionIntervalEndRent(IMEI: string) {
@@ -1106,9 +1133,6 @@ export class LockService implements OnModuleInit {
     const second_position_interval_endrent =
       systemConfig.second_position_interval_endrent ||
       SYSTEM_CONFIG.second_position_interval_endrent;
-    const jobName = `position-interval-endrent-${IMEI}`;
-    const existedJob = this.jobRegisterService.existedJob(jobName);
-    if (existedJob) return;
 
     const respPositionInterval = await this.lockCommandService.positionInterval(
       IMEI,
@@ -1116,29 +1140,40 @@ export class LockService implements OnModuleInit {
     );
     if (!respPositionInterval.success) return;
 
-    const dateAfter = dayjs()
-      .add(minute_position_interval_endrent, 'minute')
-      .toDate();
-    const getSecond = dayjs(dateAfter).second();
-    const getMinute = dayjs(dateAfter).minute();
-    const getHour = dayjs(dateAfter).hour();
-    const cronTime = `${getSecond} ${getMinute} ${getHour} * * *`;
-    this.jobRegisterService.createScheduledJob(
-      jobName,
-      cronTime,
-      async () => await this.stopPositionIntervalEndRent(jobName, IMEI),
-    );
+    await this.queueService
+      .addJob(
+        QUEUE_TRIP_JOBS,
+        JOB_POSITION_INTERVAL_RESET,
+        { imei: IMEI, seconds: SYSTEM_CONFIG.second_position_interval_reting },
+        {
+          delay: minute_position_interval_endrent * 60_000,
+          jobId: `position-interval-endrent-${IMEI}`,
+          removeOnComplete: true,
+          attempts: 3,
+          backoff: { type: 'exponential', delay: 30_000 },
+        },
+      )
+      .catch((error) =>
+        this.logger.warn(
+          `[registerJobPositionIntervalEndRent] queue reset job for IMEI ${IMEI} failed: ${error?.message}`,
+        ),
+      );
 
     return;
   }
 
-  async stopPositionIntervalEndRent(jobName: string, IMEI: string) {
+  async stopPositionIntervalEndRent(IMEI: string) {
     // tắt interval
-    await this.lockCommandService.positionInterval(
-      IMEI,
-      SYSTEM_CONFIG.second_position_interval_reting,
+    await this.queueService.addJob(
+      QUEUE_TRIP_JOBS,
+      JOB_POSITION_INTERVAL_RESET,
+      { imei: IMEI, seconds: SYSTEM_CONFIG.second_position_interval_reting },
+      {
+        removeOnComplete: true,
+        attempts: 3,
+        backoff: { type: 'exponential', delay: 30_000 },
+      },
     );
-    this.jobRegisterService.removeScheduledJob(jobName);
   }
 
   async listAllPackageLock(IMEI: string, query: ListAllPackageLockDto) {

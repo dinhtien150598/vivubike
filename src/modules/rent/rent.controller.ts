@@ -1,7 +1,16 @@
 import { UserAuth } from '@common/decorators/user-auth.decorator';
 import { GetAuthUser } from '@common/decorators/current-principal.decorator';
+import { IdempotencyInterceptor } from '@common/interceptors/idempotency.interceptor';
 import User from '@modules/user/entities/user.entity';
-import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  Post,
+  Query,
+  UseInterceptors,
+} from '@nestjs/common';
 import { ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { List } from '@common/utils/list-response';
 import { EnvelopeOfDto } from '@common/utils/swagger-envelope.dto';
@@ -47,6 +56,7 @@ export class RentController {
   })
   @ApiOkResponse({ type: EnvelopeOfDto(Rent) })
   @Post('end')
+  @UseInterceptors(IdempotencyInterceptor)
   end(
     @Body() endRentDto: EndRentDto,
     @GetAuthUser() user: User,

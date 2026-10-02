@@ -9,13 +9,13 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import Bicycle from '@modules/bicycle/entities/bicycle.entity';
 import Tracking from '@modules/tracking/entities/tracking.entity';
 import { LogsModule } from '../logs/logs.module';
-import { JobRegisterModule } from '../job-register/job-register.module';
 import { RentTrace } from './entities/rent-trace.entity';
 import Rent from './entities/rent.entity';
 import { RentController } from './rent.controller';
 import { RentAdminController } from './rent-admin.controller';
 import { RentService } from './rent.service';
 import { TripController } from './trip.controller';
+import { TripMaintenanceService } from './trip-maintenance.service';
 import { TripService } from './trip.service';
 import { TripStateService } from './trip-state.service';
 
@@ -23,6 +23,8 @@ import { TripStateService } from './trip-state.service';
  * Owns the whole trip lifecycle: Rent/RentTrace rows plus row-level
  * Bicycle/Tracking access (no BicycleModule dependency — BicycleModule
  * imports RentModule one-way for its rented guard).
+ * TripMaintenanceService is the Phase-1 BullMQ worker/sweeper fleet
+ * (auto-cancel, auto-end-overtime, warning-end-rent, GPS interval reset).
  */
 @Module({
   imports: [
@@ -33,11 +35,15 @@ import { TripStateService } from './trip-state.service';
     UserModule,
     ReportModule,
     NotificationModule,
-    JobRegisterModule,
     LogsModule,
   ],
   controllers: [RentController, RentAdminController, TripController],
-  providers: [RentService, TripStateService, TripService],
+  providers: [
+    RentService,
+    TripStateService,
+    TripService,
+    TripMaintenanceService,
+  ],
   exports: [RentService, TripService, TripStateService],
 })
 export class RentModule {}

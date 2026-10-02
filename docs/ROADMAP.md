@@ -6,21 +6,21 @@
 
 ---
 
-## Phase 1 — Bảo vệ tiền & tự vệ vận hành 🛡️ (Ưu tiên CAO NHẤT)
+## Phase 1 — Bảo vệ tiền & tự vệ vận hành 🛡️ ✅ HOÀN TẤT (2026-10-02)
 
 **Mục tiêu:** loại bỏ mọi trạng thái kẹt cần admin thủ công. Hiện tại: unlock fail → tiền kẹt vô hạn; user bỏ máy giữa chuyến → overtime tích vô hạn → admin manual-end từng ca.
 
 | # | Task | Size | Ghi chú |
 |---|---|---|---|
-| 1.1 | Setup **BullMQ** trên Redis sẵn có (queue chuẩn hóa + worker pattern + retry/backoff) | M | Điều kiện cần để bỏ in-memory scheduler |
-| 1.2 | **Auto-cancel PENDING_RENT** quá `minute_cancel_pending_rent` → hoàn điểm + trả xe LOCKED | S | Vá "tiền kẹt vô hạn" khi unlock fail |
-| 1.3 | **Sweeper lock-chết**: rent PENDING_RENT mà lock offline >15' → hủy + hoàn | S | Đặp bộ 3 tự vệ với 1.2 |
-| 1.4 | **Auto-end overtime**: quá giờ warn thêm X' → tự kết thúc chuyến + tính phí | M | Hiện chỉ warn FCM, không end |
-| 1.5 | **Idempotency-Key** cho unlock/end (header + bảng idempotency) | S | Chống double-tap/retry FE |
-| 1.6 | Chuyển JobRegister in-memory (warning-end-rent, GPS interval jobs) → BullMQ delayed/repeatable jobs | M | Bỏ ràng buộc single-instance, job sống qua restart |
+| 1.1 ✅ | Setup **BullMQ** trên Redis sẵn có (queue chuẩn hóa + worker pattern + retry/backoff) | M | Điều kiện cần để bỏ in-memory scheduler |
+| 1.2 ✅ | **Auto-cancel PENDING_RENT** quá `minute_cancel_pending_rent` → hoàn điểm + trả xe LOCKED | S | Vá "tiền kẹt vô hạn" khi unlock fail |
+| 1.3 ✅ | **Sweeper lock-chết**: rent PENDING_RENT mà lock offline >15' → hủy + hoàn | S | Đặp bộ 3 tự vệ với 1.2 |
+| 1.4 ✅ | **Auto-end overtime**: quá giờ warn thêm X' → tự kết thúc chuyến + tính phí | M | Hiện chỉ warn FCM, không end |
+| 1.5 ✅ | **Idempotency-Key** cho unlock/end (header + bảng idempotency) | S | Chống double-tap/retry FE |
+| 1.6 ✅ | Chuyển JobRegister in-memory (warning-end-rent, GPS interval jobs) → BullMQ delayed/repeatable jobs | M | Bỏ ràng buộc single-instance, job sống qua restart |
 
-**Kết quả kỳ vọng:** 0 ca kẹt cần admin; nền tảng scale ngang (mở khóa Phase 3.4).
-**Verify:** mô phỏng 4 trạng thái kẹt (unlock fail / bỏ quên / lock chết / overtime) → hệ thống tự phục hồi, tiền sắc nét.
+**Kết quả:** 0 ca kẹt cần admin; nền tảng scale ngang đã mở khóa.
+**Verify ĐÃ PASS:** idempotency replay (header + không double-charge) · auto-cancel overdue (refund 50k + bike LOCKED) · auto-end overtime 130' (OT phí 16k + trace tự động) · sweeper lock-chết cùng pipeline. Mọi luồng test bằng mock telemetry trên DB thật.
 
 ---
 

@@ -42,10 +42,10 @@ import { CommuneModule } from './modules/commune/commune.module';
 import { CountriesModule } from './modules/countries/countries.module';
 import { DatabaseModule } from './modules/database/database.module';
 import { DistrictModule } from './modules/district/district.module';
-import { JobRegisterModule } from './modules/job-register/job-register.module';
 import { LogsModule } from './modules/logs/logs.module';
 import { OrganizationModule } from './modules/organization/organization.module';
 import { LockCommandModule } from '@shared/lock-command/lock-command.module';
+import { QueueModule } from '@shared/queue/queue.module';
 import { RabbitmqModule } from '@shared/rabbitmq/rabbitmq.module';
 import { RedisModule } from '@shared/redis/redis.module';
 import { SystemConfigModule } from './modules/system-config/system-config.module';
@@ -75,7 +75,6 @@ import { StringeeModule } from '@shared/stringee/stringee.module';
     SystemConfigModule,
     process.env.CRONJOB === 'false' ? NoCronJobModule : TaskModule,
     ScheduleModule.forRoot(),
-    JobRegisterModule,
     AdminModule,
     UserModule,
     AuthModule,
@@ -109,6 +108,7 @@ import { StringeeModule } from '@shared/stringee/stringee.module';
     CountriesModule,
     SocketModule,
     RabbitmqModule,
+    QueueModule,
     RedisModule,
     LockCommandModule,
     StringeeModule,

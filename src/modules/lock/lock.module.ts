@@ -4,7 +4,6 @@ import { RabbitmqModule } from '@shared/rabbitmq/rabbitmq.module';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import Bicycle from '@modules/bicycle/entities/bicycle.entity';
-import { JobRegisterModule } from '../job-register/job-register.module';
 import { SystemConfigModule } from '../system-config/system-config.module';
 import Lock from './entities/lock.entity';
 import { LockAdminController } from './lock-admin.controller';
@@ -20,7 +19,6 @@ import { LockService } from './lock.service';
       maxRedirects: 5,
     }),
     FileModule,
-    JobRegisterModule,
     SystemConfigModule,
   ],
   controllers: [LockController, LockAdminController],

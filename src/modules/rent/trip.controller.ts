@@ -1,9 +1,18 @@
 import { UserAuth } from '@common/decorators/user-auth.decorator';
 import { GetAuthUser } from '@common/decorators/current-principal.decorator';
+import { IdempotencyInterceptor } from '@common/interceptors/idempotency.interceptor';
 import Bicycle from '@modules/bicycle/entities/bicycle.entity';
 import Rent from '@modules/rent/entities/rent.entity';
 import User from '@modules/user/entities/user.entity';
-import { Body, Controller, Get, Param, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Logger,
+  Param,
+  Post,
+  UseInterceptors,
+} from '@nestjs/common';
 import { Ctx, EventPattern, Payload, RmqContext } from '@nestjs/microservices';
 import { ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { EnvelopeOfDto } from '@common/utils/swagger-envelope.dto';
@@ -16,10 +25,13 @@ import { TripService } from './trip.service';
  * User-facing trip routes keep their historical /bicycle wire paths
  * (they moved here from BicycleController) plus the RMQ handlers for
  * the trip lifecycle: telemetry packets and the warning-end-rent job.
+ * The money-moving POSTs are idempotent via the Idempotency-Key header.
  */
 @ApiTags('bicycle')
 @Controller('bicycle')
 export class TripController {
+  private readonly logger = new Logger(TripController.name);
+
   constructor(private readonly tripService: TripService) {}
 
   @ApiOperation({ summary: 'Find a bicycle by QR code' })
@@ -39,6 +51,7 @@ export class TripController {
   })
   @ApiOkResponse({ type: EnvelopeOfDto(Rent) })
   @Post('unlock')
+  @UseInterceptors(IdempotencyInterceptor)
   startRent(
     @Body() unlockBicycleDto: UnlockBicycleDto,
     @GetAuthUser() user: User,
@@ -52,6 +65,7 @@ export class TripController {
     summary: 'Temporary unlock bicycle',
   })
   @Post('temporaryUnlock')
+  @UseInterceptors(IdempotencyInterceptor)
   temporaryUnlock(
     @Body() temporaryUnlockBicycleDto: TemporaryUnlockBicycleDto,
     @GetAuthUser() user: User,
@@ -78,9 +92,8 @@ export class TripController {
       );
       this.ack(context);
     } catch (error) {
-      console.log(
-        '[EventPattern-schedule_warning_end_rent]🛑️ ~ Errors ',
-        error,
+      this.logger.error(
+        `[EventPattern-schedule_warning_end_rent] errors: ${error?.message}`,
       );
       this.drop(context);
     }
@@ -101,7 +114,9 @@ export class TripController {
       );
       this.ack(context);
     } catch (error) {
-      console.log('[EventPattern-sync_status_user_rent]🛑️ ~ Errors ', error);
+      this.logger.error(
+        `[EventPattern-sync_status_user_rent] errors: ${error?.message}`,
+      );
       this.drop(context);
     }
   }
