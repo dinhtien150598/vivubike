@@ -22,6 +22,7 @@
   "userRoleInvalid": "You dont have permission to this process. Cannot rent bicycle.",
   "endRent.processing": "Your request end rent is processing. Please wait and retry again.",
   "start.lockOpen": "Bicycle lock is open, cannot be rented. Please close lock first and try again.",
+  "start.kycRequired": "You need to complete KYC verification before renting a bicycle.",
   "start.debtPoint": "You are owe point, cannot rent bicycle.\nMin point to rent in day: {min_point_rent}.\nYour debt point: {debt_point}.\nPlease recharge {points} points to continue rent.",
   "unlockPendingRent": "Bicycle unlocked or status rent not pending rent.",
   "unlockPendingRent.fail": "Failed. Please contact support.",

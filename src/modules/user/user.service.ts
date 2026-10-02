@@ -245,10 +245,13 @@ export class UserService {
   }
 
   async comparePassword(id: number, password: string): Promise<boolean> {
+    // Alias + qualified addSelect: `password` is select:false, and an
+    // unaliased addSelect('password') silently drops the column on
+    // TypeORM 0.3 (login would always fail with "Password is incorrect").
     const user: User = await getRepository(User)
-      .createQueryBuilder()
-      .addSelect('password')
-      .where({ id })
+      .createQueryBuilder('user')
+      .addSelect('user.password')
+      .where('user.id = :id', { id })
       .getOne();
 
     if (!user?.password) return false;

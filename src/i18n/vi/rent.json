@@ -21,6 +21,7 @@
   "userRoleInvalid": "Bạn không có quyền thao tác chức năng này. Không thể thuê xe.",
   "endRent.processing": "Yêu cầu trả xe của bạn đang được xử lý. Vui lòng chờ hoặc thử lại.",
   "start.lockOpen": "Khóa xe đang mở, không thể thực hiện thuê xe. Bạn vui lòng đóng khóa xe và thực hiện lại.",
+  "start.kycRequired": "Bạn cần hoàn tất định danh (KYC) trước khi thuê xe.",
   "start.debtPoint": "Bạn đang nợ điểm, không thể thuê xe.\nĐiểm tối thiểu có thể thuê trong ngày: {min_point_rent}.\nĐiểm bạn đang nợ: {debt_point}.\nVui lòng nạp thêm {points} điểm để có thể tiếp tục thuê xe.",
   "unlockPendingRent": "Khoá xe đã mở hoặc chuyến đi không ở trạng thái chờ thuê.",
   "unlockPendingRent.fail": "Không thành công, vui lòng thử lại sau 10 giây.",

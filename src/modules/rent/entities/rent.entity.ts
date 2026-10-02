@@ -62,7 +62,7 @@ class Rent {
   @Column({ default: 0 })
   totalRentMinutes: number;
 
-  @Column({ enum: RentStatus, default: RentStatus.ACTIVE })
+  @Column({ enum: RentStatus, default: RentStatus.PENDING_RENT })
   status: RentStatus;
 
   @Column({ nullable: true })
