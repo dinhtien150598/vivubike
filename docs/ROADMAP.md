@@ -1,0 +1,79 @@
+# ViVuBike — Roadmap phát triển (từ v1.0.0)
+
+> Trạng thái khởi điểm (sau Round 1-4): migrations + envelope `{data,meta}` chuẩn, tách user/admin, KYC bắt buộc khi thuê, trip lifecycle thuộc rent module (TripService + TripStateService), ví atomic qua WalletService, MoMo/VTCPay verify signature, Supabase Storage, bcrypt/OTP/rate-limit/helmet, 0 test.
+>
+> Ước lượng: **S** = ≤1 ngày · **M** = 1-3 ngày · **L** = >3 ngày. Mỗi phase triển khai thành 1-4 commits riêng, build + verify trước khi chuyển phase. KHÔNG push nếu không có yêu cầu.
+
+---
+
+## Phase 1 — Bảo vệ tiền & tự vệ vận hành 🛡️ (Ưu tiên CAO NHẤT)
+
+**Mục tiêu:** loại bỏ mọi trạng thái kẹt cần admin thủ công. Hiện tại: unlock fail → tiền kẹt vô hạn; user bỏ máy giữa chuyến → overtime tích vô hạn → admin manual-end từng ca.
+
+| # | Task | Size | Ghi chú |
+|---|---|---|---|
+| 1.1 | Setup **BullMQ** trên Redis sẵn có (queue chuẩn hóa + worker pattern + retry/backoff) | M | Điều kiện cần để bỏ in-memory scheduler |
+| 1.2 | **Auto-cancel PENDING_RENT** quá `minute_cancel_pending_rent` → hoàn điểm + trả xe LOCKED | S | Vá "tiền kẹt vô hạn" khi unlock fail |
+| 1.3 | **Sweeper lock-chết**: rent PENDING_RENT mà lock offline >15' → hủy + hoàn | S | Đặp bộ 3 tự vệ với 1.2 |
+| 1.4 | **Auto-end overtime**: quá giờ warn thêm X' → tự kết thúc chuyến + tính phí | M | Hiện chỉ warn FCM, không end |
+| 1.5 | **Idempotency-Key** cho unlock/end (header + bảng idempotency) | S | Chống double-tap/retry FE |
+| 1.6 | Chuyển JobRegister in-memory (warning-end-rent, GPS interval jobs) → BullMQ delayed/repeatable jobs | M | Bỏ ràng buộc single-instance, job sống qua restart |
+
+**Kết quả kỳ vọng:** 0 ca kẹt cần admin; nền tảng scale ngang (mở khóa Phase 3.4).
+**Verify:** mô phỏng 4 trạng thái kẹt (unlock fail / bỏ quên / lock chết / overtime) → hệ thống tự phục hồi, tiền sắc nét.
+
+---
+
+## Phase 2 — Chuyển đổi & doanh thu 💰
+
+**Mục tiêu:** lấp feature gap so với app chuẩn, tăng chuyển đổi và giữ chân.
+
+| # | Task | Size | Ghi chú |
+|---|---|---|---|
+| 2.1 | **Coupon**: wire vào unlock/buy-ticket HOẶC xóa module (quyết định product) | M | Hiện module dead — rủi ro nhầm lẫn |
+| 2.2 | **Auto top-up + push điểm thấp** (cảnh báo khi điểm < ngưỡng, link nạp nhanh) | M | Giảm drop-off khi thuê |
+| 2.3 | **Reservation — giữ xe 10 phút** (hold + release tự động qua BullMQ) | M | Feature tiêu chuẩn của mọi app bike-share |
+| 2.4 | **Referral** dùng `referralCode` sẵn có (hiện chỉ generate, không logic) | M | Tăng trưởng |
+| 2.5 | **Refund endpoints**: wire VTCPay client có sẵn + MoMo refund API | M | Admin tự xử hoàn tiền qua cổng |
+| 2.6 | **Vé tháng / gói membership** | M | Doanh thu định kỳ |
+| 2.7 | Hóa đơn / biên lai PDF cho chuyến + nạp điểm | S | Niềm tin + kế toán |
+
+**Phụ thuộc:** 2.3 dùng BullMQ từ Phase 1. **FE phối hợp:** luồng reservation + redeem coupon.
+
+---
+
+## Phase 3 — Quan sát & nền tảng scale 📈 (chuẩn bị → 1k user)
+
+| # | Task | Size | Ghi chú |
+|---|---|---|---|
+| 3.1 | Logger pino (request-id) + Prometheus metrics + healthchecks | M | Không quan sát được = không scale được |
+| 3.2 | **Tách telemetry consumer thành worker process riêng** (HTTP API ≠ RMQ consumer) | M | Bước đầu tách hybrid process |
+| 3.3 | PgBouncer + connection pool tuning | S | |
+| 3.4 | **WebSocket trip state** (Socket.io + Redis adapter) thay FE polling | L | Dữ liệu Tracking đã có |
+| 3.5 | Batch telemetry writes + retention + partition bảng tracking/log theo tháng | M | Giảm write amplification |
+| 3.6 | Read replica cho statistic/report | M | |
+| 3.7 | **CI pipeline + bộ test payment/trip** (mock telemetry đã có sẵn từ Round 4) | L | Nền tảng 0 test từ trước |
+| 3.8 | Review product: quirk debt-partial, DAY/BLOCK cùng giá | S | Chỉ quyết định, không code |
+
+---
+
+## Phase 4 — 10k user đồng thời 🚀
+
+**Điều kiện vào phase:** Phase 1.6 + 3.2 hoàn tất (hết trạng thái single-instance).
+
+| # | Task | Size | Ghi chú |
+|---|---|---|---|
+| 4.1 | Scale ngang API replicas + load balancer | M | Cần 1.6: hết cron in-memory |
+| 4.2 | RMQ consumer scaling theo queue depth | M | |
+| 4.3 | Warehouse/partition đầy đủ cho tracking/log + retention policy | M | |
+| 4.4 | **Đánh giá vendor lock**: SLA, auth, batch API / MQTT — nút thắt thật của hệ thống | M | Vendor là SPOF khi scale |
+| 4.5 | Multi-AZ + failover Postgres | L | |
+
+---
+
+## Ghi chú chung
+
+- **Phối hợp FE:** Phase 2.3 (reservation), 2.2 (deep-link nạp), 3.4 (WebSocket) — các phase còn lại trong suốt với FE.
+- **KHÔNG push** nếu không có yêu cầu; mỗi phase có nhánh/commits riêng.
+- **Deferred từ Round 3-4** (đã xếp slot): 2.5 refund · 3.8 debt quirk · TypeORM 1.x (đánh giá lại khi ecosystem ổn) · dọn ~160 eslint warnings (rải trong các phase chạm file).
+- **Bảo mật lặp lại mỗi phase:** review secrets, dependency audit (`npm audit`), không credentials trong code/docs.
