@@ -65,6 +65,7 @@ import Rent from './entities/rent.entity';
 import {
   MIN_POINTS_TO_PAYMENT,
   PaymentStatus,
+  REFERRAL_REWARD_POINTS,
   RentStatus,
   StateBicycle,
   StateRent,
@@ -1412,6 +1413,11 @@ export class TripService {
         }
       }
 
+      // Roadmap 2.4 — thưởng giới thiệu khi đây là chuyến COMPLETED đầu
+      // tiên của user. Chạy SAU khi tx tiền chuyến đi đã commit; lỗi
+      // thưởng không được làm hỏng response endRent đã thành công.
+      await this.maybeRewardReferral(getUser, rent);
+
       return result;
     } catch (error) {
       this.logger.error(error);
@@ -2235,6 +2241,93 @@ export class TripService {
     } catch (error) {
       this.logger.error(
         `🛑️ ~ [startRent] low-balance notice failed::: ${error?.message}`,
+      );
+    }
+  }
+
+  /**
+   * Roadmap 2.4 — thưởng giới thiệu: khi chuyến vừa COMPLETED là chuyến
+   * COMPLETED ĐẦU TIÊN của user VÀ user có referredById → referrer nhận
+   * REFERRAL_REWARD_POINTS điểm thường (spendable ngay).
+   *
+   * - Reward đúng 1 lần: guard bằng tồn tại Bill REFERRAL_REWARD của cặp
+   *   (referrer, rent) — gọi lại/retry không cộng điểm lần 2.
+   * - Chạy SAU khi tx tiền chuyến đi đã commit: mọi lỗi ở đây chỉ log —
+   *   chuyến đi đã kết thúc và endRent không thể được gọi lại, nên việc
+   *   ném lỗi chỉ biến một endRent thành công thành 500.
+   */
+  private async maybeRewardReferral(user: User, rent: Rent): Promise<void> {
+    try {
+      if (!user.referredById) return;
+
+      // chỉ thưởng nếu đây là chuyến COMPLETED đầu tiên của user
+      const completedCount = await this.rentRepository.count({
+        where: { userId: user.id, status: RentStatus.COMPLETED },
+      });
+      if (completedCount !== 1) return;
+
+      const referrer = await getRepository(User).findOne({
+        where: { id: user.referredById },
+      });
+      if (!referrer) return;
+
+      // guard đã-reward: Bill REFERRAL_REWARD của cặp (referrer, rent)
+      const rewarded = await getRepository(Bill).findOne({
+        where: {
+          action: BillAction.REFERRAL_REWARD,
+          userId: referrer.id,
+          rentId: rent.id,
+        },
+      });
+      if (rewarded) return;
+
+      await this.rentRepository.manager.transaction(
+        async (transactionManager: EntityManager) => {
+          await this.walletService.lockWallet(transactionManager, referrer.id);
+          await this.walletService.adjust(transactionManager, referrer.id, {
+            points: REFERRAL_REWARD_POINTS,
+          });
+
+          const nBill = new Bill();
+          nBill.amount = REFERRAL_REWARD_POINTS;
+          nBill.points = REFERRAL_REWARD_POINTS;
+          nBill.action = BillAction.REFERRAL_REWARD;
+          nBill.userId = referrer.id; // người nhận thưởng
+          nBill.rentId = rent.id;
+          nBill.userShareId = user.id; // người được giới thiệu (nguyên nhân thưởng)
+          nBill.userReceiverId = referrer.id;
+          nBill.description = `Thưởng giới thiệu từ ${user.fullName}`;
+          nBill.transactionType = TransactionType.REVENUE;
+          await transactionManager.getRepository(Bill).save(nBill);
+        },
+      );
+
+      this.logger.log(
+        `[referral] referrer ${referrer.id} rewarded +${REFERRAL_REWARD_POINTS} (first COMPLETED rent ${rent.id} of user ${user.id})`,
+      );
+
+      // FCM cho referrer — device-guarded, best-effort
+      try {
+        const referrerDevice = await getRepository(Device).find({
+          where: { userId: referrer.id },
+          order: { id: 'DESC' },
+        });
+        if (referrerDevice.length) {
+          await this.notificationService.sendNotiToMultipleDevice({
+            token: referrerDevice.map((i) => i.fcmToken),
+            payloadData: { type: 'REFERRAL_REWARD' },
+            title: 'Thưởng giới thiệu',
+            body: `Chúc mừng! Bạn nhận được +${REFERRAL_REWARD_POINTS} điểm thưởng vì ${user.fullName} đã hoàn thành chuyến đi đầu tiên. Điểm có thể dùng ngay để thuê xe.`,
+          });
+        }
+      } catch (error) {
+        this.logger.error(
+          `🛑️ ~ [maybeRewardReferral] notice failed::: ${error?.message}`,
+        );
+      }
+    } catch (error) {
+      this.logger.error(
+        `🛑️ ~ [maybeRewardReferral] rent ${rent.id} failed::: ${error?.message}`,
       );
     }
   }

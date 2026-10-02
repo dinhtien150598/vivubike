@@ -1,0 +1,6 @@
+{
+  "codeInvalid": "Invalid referral code",
+  "selfReferral": "You cannot refer yourself",
+  "alreadyApplied": "A referral code has already been applied to this account",
+  "tooLate": "Referral codes can only be applied before your first trip"
+}

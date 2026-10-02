@@ -1,6 +1,11 @@
 export const MAX_RENT = 5;
 export const MIN_POINTS_TO_PAYMENT = 20000; // 20k VND
 
+// Roadmap 2.4 — thưởng giới thiệu cho referrer khi người được giới thiệu
+// hoàn thành chuyến đi COMPLETED đầu tiên. Điểm thường (spendable ngay) —
+// product có thể đổi sang promotionPoints sau.
+export const REFERRAL_REWARD_POINTS = 50000; // 50k VND
+
 export const STARTRENT_BLOCK_RADIUS = 20;
 export const ENDRENT_BLOCK_RADIUS = 20;
 

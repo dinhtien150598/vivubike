@@ -15,6 +15,7 @@ import {
   CreateDateColumn,
   DeleteDateColumn,
   Entity,
+  Index,
   JoinColumn,
   JoinTable,
   ManyToMany,
@@ -98,6 +99,15 @@ class User {
   @Column({ nullable: true })
   createdById: number;
 
+  /**
+   * Roadmap 2.4 — id của người giới thiệu (referrer). Set một lần duy nhất
+   * qua POST /referral/apply trước chuyến đi COMPLETED đầu tiên; khi
+   * chuyến đầu hoàn thành, referrer nhận thưởng (Bill REFERRAL_REWARD).
+   */
+  @Index('idx_user_referredById')
+  @Column({ nullable: true })
+  referredById: number;
+
   @Column({ nullable: true })
   countryCode: string;
 
@@ -127,6 +137,12 @@ class User {
   @JoinColumn({ name: 'countryCode', referencedColumnName: 'code' })
   @ManyToOne(() => Countries, (c) => c.users, { onUpdate: 'CASCADE' })
   country: Countries;
+
+  // Roadmap 2.4 — self-FK: người giới thiệu (referrer). Phải khớp
+  // migration UserReferral (constraint name + ON DELETE SET NULL).
+  @JoinColumn({ name: 'referredById' })
+  @ManyToOne(() => User, { nullable: true, onDelete: 'SET NULL' })
+  referredBy: User;
 
   @ManyToMany(() => Organization, (o) => o.users, { cascade: true })
   @JoinTable({

@@ -10,6 +10,7 @@ export enum BillAction {
   ADMIN_DEPOSIT_USER_POINT = 'ADMIN_DEPOSIT_USER_POINT', // Admin nạp điểm user
   CANCEL_PENDING_RENT = 'CANCEL_PENDING_RENT', // Huỷ chuyến đi,
   DEBT_POINT_PAY = 'DEBT_POINT_PAY', // Thanh toán nợ điểm
+  REFERRAL_REWARD = 'REFERRAL_REWARD', // Thưởng giới thiệu (chuyến COMPLETED đầu tiên của người được giới thiệu)
 }
 
 export enum BillType {

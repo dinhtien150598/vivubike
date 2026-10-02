@@ -15,6 +15,7 @@ import { NotificationModule } from '@modules/notification/notification.module';
 import { PaymentModule } from '@modules/payment/payment.module';
 import { PermissionModule } from '@modules/admin/permission/permission.module';
 import { RatingModule } from '@modules/rating/rating.module';
+import { ReferralModule } from '@modules/referral/referral.module';
 import { RentModule } from '@modules/rent/rent.module';
 import { ReportModule } from '@modules/report/report.module';
 import { RoleModule } from '@modules/admin/role/role.module';
@@ -91,6 +92,7 @@ import { StringeeModule } from '@shared/stringee/stringee.module';
     RatingModule,
     KycModule,
     RentModule,
+    ReferralModule,
     PaymentModule,
     ReportModule,
     BillModule,
