@@ -30,15 +30,17 @@
 
 | # | Task | Size | Ghi chú |
 |---|---|---|---|
-| 2.1 | **Coupon**: wire vào unlock/buy-ticket HOẶC xóa module (quyết định product) | M | Hiện module dead — rủi ro nhầm lẫn |
-| 2.2 | **Auto top-up + push điểm thấp** (cảnh báo khi điểm < ngưỡng, link nạp nhanh) | M | Giảm drop-off khi thuê |
+| 2.1 ✅ | **Coupon**: wire vào unlock/buy-ticket HOẶC xóa module (quyết định product) | M | Hiện module dead — rủi ro nhầm lẫn |
+| 2.2 ✅ (push) | **Push điểm thấp khi unlock bị chặn** (FCM LOW_BALANCE) — auto top-up thật cần gateway tokenization, defer | S→done | Giảm drop-off khi thuê |
 | 2.3 | **Reservation — giữ xe 10 phút** (hold + release tự động qua BullMQ) | M | Feature tiêu chuẩn của mọi app bike-share |
 | 2.4 | **Referral** dùng `referralCode` sẵn có (hiện chỉ generate, không logic) | M | Tăng trưởng |
 | 2.5 | **Refund endpoints**: wire VTCPay client có sẵn + MoMo refund API | M | Admin tự xử hoàn tiền qua cổng |
 | 2.6 | **Vé tháng / gói membership** | M | Doanh thu định kỳ |
 | 2.7 | Hóa đơn / biên lai PDF cho chuyến + nạp điểm | S | Niềm tin + kế toán |
 
-**Phụ thuộc:** 2.3 dùng BullMQ từ Phase 1. **FE phối hợp:** luồng reservation + redeem coupon.
+**Phụ thuộc:** 2.3 dùng BullMQ từ Phase 1. **FE phối hợp:** luồng reservation + redeem coupon (đã có: couponCode trong unlock, response discount/couponCode).
+
+**Bonus ngoài kế hoạch (phát hiện khi test):** vá money-leak — cancel DAY hoàn điểm dù pass được trả lại (loop +50k vô hạn); BLOCK refund theo paidPrice coupon-aware (migration ticket_user.paidPrice).
 
 ---
 
