@@ -1967,9 +1967,7 @@ export class TripService {
     //    vòng lặp mua-vé → unlock → cancel để ấn điểm vô hạn.
     let refundAmount = 0;
     if (ticketUser.ticket.type === TicketType.BLOCK) {
-      refundAmount = Number(
-        ticketUser.paidPrice ?? ticketUser.ticket.price,
-      );
+      refundAmount = Number(ticketUser.paidPrice ?? ticketUser.ticket.price);
     }
 
     const nBill = new Bill();

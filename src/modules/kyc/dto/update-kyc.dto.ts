@@ -28,11 +28,14 @@ export class UpdateKycDto {
   @ApiPropertyOptional({ example: '2022-12-01' })
   dateOfBirth: string;
 
-  @IsNumberString({
-    message: i18nValidationMessage('validation.isNumberString', {
-      name: 'identificationCode',
-    }),
-  })
+  @IsNumberString(
+    {},
+    {
+      message: i18nValidationMessage('validation.isNumberString', {
+        name: 'identificationCode',
+      }),
+    },
+  )
   @ApiProperty({ required: false, example: '09876789123' })
   identificationCode: string;
 
