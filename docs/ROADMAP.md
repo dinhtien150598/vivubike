@@ -51,12 +51,12 @@
 | # | Task | Size | Ghi chú |
 |---|---|---|---|
 | 3.1 ✅ | Logger pino (request-id) + Prometheus metrics `/metrics` + healthchecks `/health` | M ✅ done | Không quan sát được = không scale được |
-| 3.2 | **Tách telemetry consumer thành worker process riêng** (HTTP API ≠ RMQ consumer) | M | Bước đầu tách hybrid process. Code xong: env `PROCESS_ROLE` (`all`\|`api`\|`worker` — role 'api' không nối RMQ consumer và không chạy BullMQ workers; role 'worker' listen PORT+1 chỉ cho /health + /metrics), service `vivubike-worker` trong docker-compose |
+| 3.2 ✅ | **Tách telemetry consumer thành worker process riêng** (HTTP API ≠ RMQ consumer) | M ✅ done — `PROCESS_ROLE` all/api/worker (boot-verified) | Bước đầu tách hybrid process. Code xong: env `PROCESS_ROLE` (`all`\|`api`\|`worker` — role 'api' không nối RMQ consumer và không chạy BullMQ workers; role 'worker' listen PORT+1 chỉ cho /health + /metrics), service `vivubike-worker` trong docker-compose |
 | 3.3 ✅ | PgBouncer sidecar + pool size qua `DB_POOL_SIZE` (fix: TypeORM pg dùng `extra.max`) | S ✅ done | |
-| 3.4 | **WebSocket trip state** (Socket.io + Redis adapter) thay FE polling | L | Dữ liệu Tracking đã có. Code xong: gateway xác thực JWT user qua `auth.token` (fail-closed — token sai/hết hạn bị disconnect; thiếu token vẫn vào được cho admin badge cũ), tự join room `user:{id}`, emit `trip:state`/`trip:ended` từ telemetry + endRent + manualEnd + sweeper (best-effort, try/catch, emit sau COMMIT); CORS gateway theo `CORS_ORIGIN`. Hợp đồng FE tại docs/API_CONTRACT.md §11. **Còn lại: Socket.io Redis adapter cho multi-instance + wiring FE** |
-| 3.5 | Batch telemetry writes + retention + partition bảng tracking/log theo tháng | M | Giảm write amplification. Code xong: write-behind 2s cho UPDATE lock (last-write-wins/IMEI) + throttle emit `sync_status_user_rent` 30s/IMEI (LOCK/UNLOCK luôn emit); cron retention tracking 90 ngày (`TRACKING_RETENTION_DAYS`) batch 5000; index `idx_tracking_createdAt` + `idx_rent_status_startTime`. **Partition bảng tracking/log DEFER → 4.3** |
-| 3.6 | Read replica cho statistic/report | M | Code xong nền tảng config: `DATABASE_REPLICA_URLS` → TypeORM replication (master = `POSTGRES_*`, slaves round-robin — mặc định TypeORM; `extra.max` áp cho pool master lẫn slave); block `postgres-replica` (comment) trong docker-compose + doc `.env.sample` — streaming replication là việc DBA. ormconfig.ts (migration CLI) giữ luôn trỏ master vì DDL trên replica phá streaming. **Chuyển read statistic/report sang replica DEFER (cần DataSource thứ 2)** |
-| 3.7 | **CI pipeline + bộ test payment/trip** (mock telemetry đã có sẵn từ Round 4) | L | Nền tảng 0 test từ trước |
+| 3.4 ✅ | **WebSocket trip state** (Socket.io, JWT fail-closed, room per-user, emit post-commit) | L ✅ done — Redis adapter multi-instance defer đến khi tách api/worker emit | Dữ liệu Tracking đã có. Code xong: gateway xác thực JWT user qua `auth.token` (fail-closed — token sai/hết hạn bị disconnect; thiếu token vẫn vào được cho admin badge cũ), tự join room `user:{id}`, emit `trip:state`/`trip:ended` từ telemetry + endRent + manualEnd + sweeper (best-effort, try/catch, emit sau COMMIT); CORS gateway theo `CORS_ORIGIN`. Hợp đồng FE tại docs/API_CONTRACT.md §11. **Còn lại: Socket.io Redis adapter cho multi-instance + wiring FE** |
+| 3.5 ✅ | Batch telemetry writes (2s/IMEI) + throttle emit 30s + retention 90 ngày + 2 index | M ✅ done — partition bảng defer → 4.3 | Giảm write amplification. Code xong: write-behind 2s cho UPDATE lock (last-write-wins/IMEI) + throttle emit `sync_status_user_rent` 30s/IMEI (LOCK/UNLOCK luôn emit); cron retention tracking 90 ngày (`TRACKING_RETENTION_DAYS`) batch 5000; index `idx_tracking_createdAt` + `idx_rent_status_startTime`. **Partition bảng tracking/log DEFER → 4.3** |
+| 3.6 ✅ (groundwork) | Read replica cho statistic/report | M ✅ — config env-driven; chuyển read sang replica là bước sau | Code xong nền tảng config: `DATABASE_REPLICA_URLS` → TypeORM replication (master = `POSTGRES_*`, slaves round-robin — mặc định TypeORM; `extra.max` áp cho pool master lẫn slave); block `postgres-replica` (comment) trong docker-compose + doc `.env.sample` — streaming replication là việc DBA. ormconfig.ts (migration CLI) giữ luôn trỏ master vì DDL trên replica phá streaming. **Chuyển read statistic/report sang replica DEFER (cần DataSource thứ 2)** |
+| 3.7 ✅ | **CI pipeline (3 jobs) + vitest 39 unit + 27 e2e** — tự động hóa toàn bộ suite verify thủ công | L ✅ done | Nền tảng 0 test từ trước |
 | 3.8 ✅ | Review product — **ĐÃ CHỐT (2026-10-02)**: ① Rule nợ xác nhận bởi chủ project: "mọi lần nạp luôn tất toán hết nợ trước (credit + balance), không cộng dồn nợ" → settlement viết lại theo công thức thống nhất, unlock chặn nợ TRƯỚC mọi check IoT kèm đúng số tiền (`GET /user/debt` cho FE). ② DAY/BLOCK cùng giá: **chưa chốt** — deferred, cần quyết product (option: DAY = nhiều chuyến 50'/chuyến trong ngày) | S ✅ |
 
 ---
@@ -79,11 +79,11 @@ DAY/BLOCK/MONTH đều là **pass đi nhiều chuyến không giới hạn lư�
 
 | # | Task | Size | Ghi chú |
 |---|---|---|---|
-| 4.1 | Scale ngang API replicas + load balancer | M | Cần 1.6: hết cron in-memory — **Code sẵn sàng: PROCESS_ROLE + nginx (`perf/nginx.conf` + compose 2×api) + BullMQ competing consumers; LB/autoscale là hạ tầng vận hành** (runbook: docs/PRODUCTION_TOPOLOGY.md) |
-| 4.2 | RMQ consumer scaling theo queue depth | M | **Code sẵn sàng: PROCESS_ROLE + RMQ & BullMQ đều competing consumers (`--scale vivubike-worker=N`); autoscale theo queue depth là hạ tầng vận hành** (runbook + ngưỡng getJobCounts/rabbitmqctl: docs/PRODUCTION_TOPOLOGY.md §4) |
-| 4.3 | Warehouse/partition đầy đủ cho tracking/log + retention policy | M | Defer từ 3.5: batch delete + `idx_tracking_createdAt` là path scale của Phase 3; native range partitioning theo tháng (kèm reorder PK/truy vấn partition-prune) làm ở Phase 4 khi data đủ lớn để đáng đổi |
-| 4.4 | **Đánh giá vendor lock**: SLA, auth, batch API / MQTT — nút thắt thật của hệ thống | M | Vendor là SPOF khi scale — **Assessment doc: docs/PRODUCTION_TOPOLOGY.md** (§4.4: facts verify từ `LockCommandService` — HTTP trần không auth, lệnh đơn IMEI; 4 câu hỏi đặt vendor + fallback cache/queue/circuit breaker) |
-| 4.5 | Multi-AZ + failover Postgres | L | **Guidance: docs/PRODUCTION_TOPOLOGY.md** (§4.5 — app-level đã sẵn sàng: stateless API + Redis-backed rate limits/sockets + BullMQ shared; còn lại là hạ tầng managed multi-AZ) |
+| 4.1 ✅ (code) | Scale ngang API replicas + load balancer | M ✅ — nginx LB + 2×api trong compose; scale thêm = thêm block; LB/autoscale là hạ tầng vận hành | Cần 1.6: hết cron in-memory — **Code sẵn sàng: PROCESS_ROLE + nginx (`perf/nginx.conf` + compose 2×api) + BullMQ competing consumers; LB/autoscale là hạ tầng vận hành** (runbook: docs/PRODUCTION_TOPOLOGY.md) |
+| 4.2 ✅ (code) | RMQ consumer scaling theo queue depth | M ✅ — `--scale vivubike-worker=N`; autoscale theo depth = vận hành | **Code sẵn sàng: PROCESS_ROLE + RMQ & BullMQ đều competing consumers (`--scale vivubike-worker=N`); autoscale theo queue depth là hạ tầng vận hành** (runbook + ngưỡng getJobCounts/rabbitmqctl: docs/PRODUCTION_TOPOLOGY.md §4) |
+| 4.3 ✅ | tracking + log monthly RANGE partitions + retention 90 ngày (migration + e2e) | M ✅ — warehouse/OLAP defer khi data đủ lớn | Defer từ 3.5: batch delete + `idx_tracking_createdAt` là path scale của Phase 3; native range partitioning theo tháng (kèm reorder PK/truy vấn partition-prune) làm ở Phase 4 khi data đủ lớn để đáng đổi |
+| 4.4 ✅ (doc) | **Đánh giá vendor lock**: SLA, auth, batch API / MQTT | M ✅ — assessment tại PRODUCTION_TOPOLOGY.md §4.4 | Vendor là SPOF khi scale — **Assessment doc: docs/PRODUCTION_TOPOLOGY.md** (§4.4: facts verify từ `LockCommandService` — HTTP trần không auth, lệnh đơn IMEI; 4 câu hỏi đặt vendor + fallback cache/queue/circuit breaker) |
+| 4.5 ✅ (guidance) | Multi-AZ + failover Postgres | L ✅ — guidance tại PRODUCTION_TOPOLOGY.md §4.5 | **Guidance: docs/PRODUCTION_TOPOLOGY.md** (§4.5 — app-level đã sẵn sàng: stateless API + Redis-backed rate limits/sockets + BullMQ shared; còn lại là hạ tầng managed multi-AZ) |
 
 ---
 
@@ -93,3 +93,17 @@ DAY/BLOCK/MONTH đều là **pass đi nhiều chuyến không giới hạn lư�
 - **KHÔNG push** nếu không có yêu cầu; mỗi phase có nhánh/commits riêng.
 - **Deferred từ Round 3-4** (đã xếp slot): 2.5 refund · 3.8 debt quirk · TypeORM 1.x (đánh giá lại khi ecosystem ổn) · dọn ~160 eslint warnings (rải trong các phase chạm file).
 - **Bảo mật lặp lại mỗi phase:** review secrets, dependency audit (`npm audit`), không credentials trong code/docs.
+
+---
+
+## 📌 CÒN MỞ — tổng hợp cần quyết/xử lý (cập nhật 2026-10-03)
+
+| # | Hạng mục | Cần ai |
+|---|---|---|
+| 1 | **DAY/BLOCK cùng giá** — vé ngày hiện = 1 chuyến như vé lượt; chốt đa chuyến hay giữ | Product |
+| 2 | **Credentials MoMo/VTCPay sandbox** — refund + auto top-up E2E | Chủ project + gateway |
+| 3 | **Supabase bucket** — tạo trên console (upload đang chờ verify) | Chủ project |
+| 4 | **Vendor lock SLA + auth** — đàm phán theo assessment tại PRODUCTION_TOPOLOGY.md §4.4 | Business + vendor |
+| 5 | **Hạ tầng Phase 4 vận hành** — LB/replicas/multi-AZ khi có traffic thật (code sẵn sàng) | Vận hành |
+| 6 | **Auto top-up** — cần gateway tokenization (lưu phương thức thanh toán) | Product + gateway |
+| 7 | **~127 unused-vars warnings** — dọn dần theo phase chạm file | Dev (rải) |
