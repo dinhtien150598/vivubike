@@ -1,0 +1,18 @@
+{
+  "email.existed": "Email has been existed",
+  "phone.existed": "Phone number has been existed on system, please try another phone number",
+  "phone.invalid": "Phone number is invalid",
+  "notFound": "User does not exist",
+  "passwordNotSame": "New password does not same as old password",
+  "oldPasswordInvalid": "Old password is invalid",
+  "cannotDeleteMyselft": "Can not delete myselft",
+  "fullName.notEmpty": "Full name can not be empty",
+  "point.notEnough": "Your points are not enough to do make this transaction, please recharge to continue.",
+  "share.notVerified": "You have not verified your information, please verify to continue share points.",
+  "receiver.notFound": "Receiver user not found.",
+  "receiver.notVerified": "Received phone number is not verified. can not share point.",
+  "sharePoint.error": "Error share point user. Please try again.",
+  "errorCreate": "Error create admin user. Please try again.",
+  "cannotUpdateUser": "Can not update user info.",
+  "existUsernameOrPhone": "Username or phone user already existed."
+}

@@ -1,0 +1,5 @@
+{
+  "notFound": "Hóa đơn không tồn tại",
+  "errorCreate": "Xảy ra lỗi trong quá trình tạo hóa đơn. Vui lòng thử lại.",
+  "userPointNotEnough": "Điểm người dùng nhỏ hơn yêu cầu thu hồi điểm."
+}

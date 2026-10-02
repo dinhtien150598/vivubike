@@ -1,0 +1,9 @@
+{
+  "notFound": "Thông tin xác thực cá nhân không tồn tại.",
+  "identityCodeExisted": "Mã thẻ định danh/CCCD đã được sử dụng trước đó. Vui lòng nhập mã khác.",
+  "verified": "Bạn đã được xác thực thông tin cá nhân.",
+  "pending": "Thông tin xác thực cá nhân của bạn đang được chờ xét duyệt.",
+  "notEmptyPhoto": "Thẻ định danh phải có ảnh cả hai mặt",
+  "errorUpdate": "Có lỗi cập nhật trạng thái xác thực thông tin cá nhân. Vui lòng thử lại.",
+  "errorCreate": "Không thể tạo xác thực thông tin người dùng/phân quyền không hợp lệ."
+}

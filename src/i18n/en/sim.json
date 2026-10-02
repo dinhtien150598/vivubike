@@ -1,0 +1,7 @@
+{
+  "existed": "Phone SIM code already existed.",
+  "notFound": "SIM does not exist.",
+  "phoneExisted": "Phone SIM already existed.",
+  "errorUpdate": "There was an error update the SIM. Please try again.",
+  "errorDelete": "There was an error removing the SIM. Please try again."
+}

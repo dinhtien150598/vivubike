@@ -1,0 +1,50 @@
+import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import Redis from 'ioredis';
+
+@Injectable()
+export class RedisService {
+  private readonly redisClient: Redis;
+
+  constructor(private readonly configService: ConfigService) {
+    this.redisClient = new Redis({
+      host: configService.get('redis.host'),
+      port: Number(configService.get('redis.port')),
+      password: configService.get('redis.password') || undefined,
+    });
+  }
+
+  // ===================================
+  /**
+   * @WHAT :For internal redis (cache mem)
+   */
+  async setValue(
+    key: string,
+    value: string,
+    expiredTime?: number,
+  ): Promise<void> {
+    if (expiredTime) {
+      await this.redisClient
+        .set(key, value)
+        .then(() => this.redisClient.expire(key, expiredTime));
+    } else {
+      await this.redisClient.set(key, value);
+    }
+  }
+
+  async setExpired(key: string, expiredTime: number) {
+    await this.redisClient.expire(key, expiredTime);
+  }
+
+  async getValue(key: string): Promise<any> {
+    return await this.redisClient.get(key);
+  }
+
+  async delValue(key: string): Promise<number> {
+    return await this.redisClient.del(key);
+  }
+
+  async getTtlKey(key: string) {
+    return await this.redisClient.ttl(key);
+  }
+}

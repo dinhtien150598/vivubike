@@ -1,0 +1,8 @@
+{
+    "notFound": "Role không tồn tại",
+    "existed": "Role đã tồn tại",
+    "deleteable": "Role {roleName} không thể xóa",
+    "unique": "Role không được đặt là {roleName}",
+    "nameInvalid": "Tên role không hợp lệ",
+    "changeNameDefault": "Không thể đổi tên role mặc định"
+}

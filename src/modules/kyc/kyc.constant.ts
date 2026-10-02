@@ -1,0 +1,17 @@
+export enum StatusKyc {
+  PENDING = 'PENDING',
+  VERIFIED = 'VERIFIED',
+  CANCELLED = 'CANCELLED',
+}
+
+export enum KycType {
+  IDENTIFY_CARD = 'IDENTIFY_CARD',
+  PASSPORT = 'PASSPORT',
+  DRIVING_LICENSE = 'DRIVING_LICENSE',
+  STUDENT_CARD = 'STUDENT_CARD',
+}
+
+export enum KycPhotoType {
+  FRONT_PHOTO = 'FRONT_PHOTO',
+  BACK_PHOTO = 'BACK_PHOTO',
+}

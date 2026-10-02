@@ -1,0 +1,9 @@
+**/node_modules
+.env
+serviceAccountKey.json
+keys/
+file/
+.git
+dist
+*.md
+docs/

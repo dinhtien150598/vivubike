@@ -1,0 +1,23 @@
+{
+  "notFound": "Mã khóa không tồn tại",
+  "codeRequired": "Code là bắt buộc",
+  "codeExisted": "Code đã tồn tại",
+  "bluetoothMACRequired": "Bluetooth MAC là bắt buộc",
+  "bluetoothMACExisted": "Bluetooth MAC đã tồn tại",
+  "IMEIRequired": "IMEI là bắt buộc",
+  "IMEIExisted": "IMEI đã tồn tại",
+  "phoneExisted": "Số điện thoại đã tồn tại",
+  "notActive": "Khóa đang bảo trì/bảo dưỡng. Vui lòng chọn xe khác.",
+  "bicycleRented": "Khóa đang được gắn vào xe đang thuê",
+  "closeFirst": "Bạn chưa đóng khoá xe, hãy đóng khoá xe trước và thử lại",
+  "isLocked": "Khóa của bạn đã được khóa. Không thể nhận tin nhắn",
+  "unlockAfter2Minutes": "Có thể mở khóa xe sau 2 phút nữa. Thời gian mở còn lại: {remaningTime}",
+  "closeLock": "Vui lòng đóng chặt khóa và thử lại",
+  "noGPS": "Khóa xe đang không nhận GPS, vui lòng thử lại hoặc chọn xe khác.",
+  "notNearStation": "Khóa đang không gần trạm, khóa xe không được xa trạm quá 30m",
+  "notSetupBicycle": "Khoá xe chưa thiết lập gắn vào xe nào, không thể thuê.",
+  "cannotUnlock": "Khóa xe không có phản hồi hoặc lỗi không thể mở.",
+  "notNearLock": "Vị trí của bạn đang không gần xe, không thể mở khóa. Tọa độ khóa: {latLock}, {longLock}. Tọa độ người dùng: {lat}, {long}. Khoảng cách {distance} m",
+  "alreadyUnlockTemp": "Khoá xe đang mở, không thể mở khóa tạm.",
+  "delete.existBicycleOrSim": "Không thể xóa khóa đang được gán vào xe hoặc SIM."
+}

@@ -1,0 +1,11 @@
+{
+  "nameRequired": "Tên trạm là bắt buộc.",
+  "notFound": "Trạm xe không tồn tại.",
+  "closing": "Trạm xe đang đóng cửa.",
+  "endNotFound": "Vị trí GPS của xe đang không ở trong phạm vi trạm. Vui lòng thử lại.",
+  "notGreaterThanParking": "Số lượng xe không được nhiều hơn số lượng chỗ đỗ xe.",
+  "closeMustAfterOpen": "Giờ đóng cửa phải sau giờ mở cửa.",
+  "notInRentalTime": "Trạm đang trong thời gian đóng cửa. không thể thuê xe.",
+  "create.bicycleRental": "Xe đang được thuê. Không thể tạo trạm xe.",
+  "inactive": "Trạm xe đang được bảo trì/sửa chữa."
+}

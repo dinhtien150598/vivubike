@@ -1,0 +1,7 @@
+{
+  "resendAfterSeconds": "Resend otp code after {resendSeconds} seconds.",
+  "enterWrongOtp": "You have entered wrong otp code more than 5 times. Resend otp to phone after 30 minutes.",
+  "notFound": "Verification code incorrect.",
+  "expired": "Verification code has expired.",
+  "wrongCode": "Verifcaton code wrong."
+}

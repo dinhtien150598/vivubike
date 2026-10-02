@@ -1,0 +1,9 @@
+{
+  "notFound": "Coupon does not exist",
+  "template.titleRequired": "Title is required",
+  "template.codeExisted": "Code has been existed",
+  "template.inactive": "Coupon is inactive, can not send",
+  "template.startTimeGreaterEnd": "Start time can not be greater or equal than end time",
+  "used": "Promo code has been used or expired, please choose another code",
+  "invalid": "Promo code is not valid, please choose another code"
+}

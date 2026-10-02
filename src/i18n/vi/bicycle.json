@@ -1,0 +1,19 @@
+{
+  "nameRequired": "Tên xe là bắt buộc.",
+  "notFound": "Xe không tồn tại.",
+  "notActive": "Xe đang bảo trì. Vui lòng chọn xe khác hoặc thử lại.",
+  "lockNotActive": "Xe không có khóa hoặc khóa xe đang bảo trì.",
+  "lockLowBattery": "Pin của khóa đang yếu (<20%). Không thể mở.",
+  "exist.licensePlate": "Biển xe đã tồn tại.",
+  "exist.code": "Mã xe đã tồn tại.",
+  "rented": "Xe đã được cho thuê. Vui lòng chọn xe khác.",
+  "notUpdate": "Xe đang được cho thuê. Không thể sửa.",
+  "temporaryLock": "Xe đã được khóa tạm.",
+  "temporaryUnlock": "Xe đã được mở khóa tạm.",
+  "notInStation": "Xe không trong trạm. Không thể thuê.",
+  "notNearStation": "Xe không gần trạm nào. Không thể thuê.",
+  "maxRent": "Bạn đã thuê tối đa 5 xe rồi. Không thể thuê thêm.",
+  "rentingByOtherUser": "Xe đang được thực hiện thuê bởi người khác. Vui lòng thử lại.",
+  "unlockError": "Có lỗi trong quá trình mở khóa xe. Vui lòng thử lại.",
+  "lockNotSetup": "Xe chưa được thiết lập khóa. Không thể thuê."
+}

@@ -1,0 +1,24 @@
+export enum BillAction {
+  RECHARGE_POINT = 'RECHARGE_POINT', // Nạp điểm
+  BUY_TICKET_DAY = 'BUY_TICKET_DAY', // Mua vé ngày
+  BUY_TICKET_BLOCK = 'BUY_TICKET_BLOCK', // Mua vé block
+  PAY_RENT = 'PAY_RENT', // Thuê xe
+  SHARE_POINT = 'SHARE_POINT', // Chia sẻ điểm
+  RECEIVE_POINT = 'RECEIVE_POINT', // Nhận điểm
+  EVICT_POINT = 'EVICT_POINT', // Thu hồi điểm
+  REFUND = 'REFUND', // hoàn tiền
+  ADMIN_DEPOSIT_USER_POINT = 'ADMIN_DEPOSIT_USER_POINT', // Admin nạp điểm user
+  CANCEL_PENDING_RENT = 'CANCEL_PENDING_RENT', // Huỷ chuyến đi,
+  DEBT_POINT_PAY = 'DEBT_POINT_PAY', // Thanh toán nợ điểm
+}
+
+export enum BillType {
+  BALANCE = 'BALANCE', // Tài khoản chính
+  PROMOTION = 'PROMOTION', // Tài khoản khuyến mãi
+  BOTH = 'BOTH', // Cả 2
+}
+
+export enum TransactionType {
+  REVENUE = 'REVENUE', // Giao dịch tính doanh thu
+  NO_REVENUE = 'NO_REVENUE', // Giao dịch không tính doanh thu
+}

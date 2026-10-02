@@ -1,0 +1,6 @@
+{
+  "transactionDuplicate": "Transaction code is duplicated. Please try again.",
+  "error": "There was an error creating the payment invoice. Please try again.",
+  "update.error": "There was an error get status order. Please try again.",
+  "notFound": "Payment transaction not found."
+}

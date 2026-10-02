@@ -1,0 +1,19 @@
+{
+  "nameRequired": "Bicyle's name is required.",
+  "notFound": "Bicyle does not exist.",
+  "notActive": "Bicyle does not active. Klease choose another or try again.",
+  "lockNotActive": "Bicyle does not has lock or lock does not active.",
+  "lockLowBattery": "Lock's battery is low (<20%). Can not open.",
+  "exist.licensePlate": "Bicycle's license plate have been existed.",
+  "exist.code": "Bicycle's code has been existed.",
+  "rented": "Bicycle has been rented. Please choose another one.",
+  "notUpdate": "Bicycle has been rented. Can not update.",
+  "temporaryLock": "Bicycle has been temporary locked.",
+  "temporaryUnlock": "Bicycle has been temporary unlocked.",
+  "notInStation": "Bicycles are not set up in any station. Cannot be rented.",
+  "notNearStation": "Bicycles are not near any stations. Cannot be rented.",
+  "maxRent": "You have rented maximum of 5 bicycles already. Cannot rent more.",
+  "rentingByOtherUser": "Bicycles are being rented by someone else. Please try again.",
+  "unlockError": "There was an error in unlocking the bike. Please try again.",
+  "lockNotSetup": "Lock bicycle not setup. Cannot be rented."
+}

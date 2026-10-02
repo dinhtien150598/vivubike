@@ -1,0 +1,9 @@
+{
+  "notFound": "Mã khuyến mãi không tồn tại",
+  "template.titleRequired": "Tên chương trình là bắt buộc",
+  "template.codeExisted": "Mã khuyến mãi đã tồn tại",
+  "template.inactive": "Mã khuyến mại đang không hoạt động, không thể gửi",
+  "template.startTimeGreaterEnd": "Thời gian bắt đầu không được lớn hơn hoặc bằng thời gian kết thúc",
+  "used": "Mã khuyến mãi đã sử dụng hoặc hết hạn, vui lòng chọn mã khác",
+  "invalid": "Mã khuyến mãi không hợp lệ, vui lòng chọn mã khác"
+}

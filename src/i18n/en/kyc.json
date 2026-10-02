@@ -1,0 +1,9 @@
+{
+  "notFound": "Personal credential does not exist.",
+  "identityCodeExisted": "The personal identification card code already exists.",
+  "verified": "Your personal information has been verified.",
+  "pending": "Your personal credentials are pending review.",
+  "notEmptyPhoto": "The ID card must have a photo on both sides",
+  "errorUpdate": "There was an error updating the personal information verification status. Please try again.",
+  "errorCreate": "Unable to create user credentials authentication/permission not valid."
+}

@@ -1,0 +1,12 @@
+{
+    "notFound": "Notification does not exist",
+
+    "template.notFound": "Template does not exist",
+
+    "topic.notFound": "Topic does not exist",
+    "topic.nameInvalid": "Topic name is invalid",
+    "topic.existed": "Topic have already existed",
+    "topic.deleteable": "Topic {topicName} can not delete",
+    "topic.unique": "Topic can not set to {topicName}",
+    "topic.changeNameDefault": "Can not change name with default topic"
+}

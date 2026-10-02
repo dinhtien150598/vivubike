@@ -1,0 +1,12 @@
+{
+    "notFound": "Thông báo không tồn tại",
+
+    "template.notFound": "Template không tồn tại",
+
+    "topic.notFound": "Topic không tồn tại",
+    "topic.nameInvalid": "Tên topic không hợp lệ",
+    "topic.existed": "Topic đã tồn tại",
+    "topic.deleteable": "Topic {topicName} không thể xóa",
+    "topic.unique": "Topic không được đặt là {topicName}",
+    "topic.changeNameDefault": "Không thể đổi tên topic mặc định"
+}

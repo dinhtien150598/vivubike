@@ -1,0 +1,20 @@
+{
+  "email.notValid": "Email không đúng định dạng",
+  "phone.notValid": "Số điện thoại không đúng định dạng",
+  "phone.length": "Số điện thoại bắt buộc tối thiểu 9 số và ít hơn 12 số",
+  "identificationCode.length": "Mã thẻ bắt buộc tối thiểu 9 số và ít hơn 15 số",
+  "matchEnum": "[{field}] không tương ứng với: {enum}",
+  "isNumber": "{name} phải là number",
+  "isArrayNumber": "{name} phải array number",
+  "isArrayString": "{name} phải array string",
+  "isString": "{name} phải là string",
+  "isRequired": "{name} là bắt buộc",
+  "isBoolean": "{name} phải là boolean",
+  "isObject": "{name} phải là object",
+  "isDateString": "{name} phải là dạng ngày YYYY-MM-DD",
+  "isFullDateString": "{name} phải là dạng ngày. Ví dụ: 2022-06-24T03:23:42.887Z",
+  "isNumberString": "{name} phải là number string",
+  "max": "{name} phải nhỏ hơn hoặc bằng {value}",
+  "min": "{name} phải lớn hơn hoặc bằng {value}",
+  "matchRegex": "[{field}] không đúng định dạng. Ví dụ: {example}"
+}

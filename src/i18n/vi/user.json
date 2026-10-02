@@ -1,0 +1,18 @@
+{
+  "email.existed": "Email đã tồn tại",
+  "phone.existed": "Số điện thoại đã đăng ký trên hệ thống, vui lòng chọn số khác.",
+  "phone.invalid": "Số điện thoại không hợp lệ",
+  "notFound": "Người dùng không tồn tại",
+  "passwordNotSame": "Mật khẩu mới không đưọc giống với mật khẩu cũ",
+  "oldPasswordInvalid": "Mật khẩu cũ không đúng",
+  "cannotDeleteMyselft": "Không thể tự xóa chính mình",
+  "fullName.notEmpty": "Họ và tên không được là khoảng trống",
+  "point.notEnough": "Số điểm của bạn không đủ để thực hiện giao dịch này, vui lòng nạp thêm điểm để tiếp tục.",
+  "share.notVerified": "Bạn chưa xác thực thông tin, vui lòng xác thực để có thể thực hiện chia sẻ điểm.",
+  "receiver.notFound": "Không tìm thấy người nhận điểm.",
+  "receiver.notVerified": "Số điện thoại nhận chưa xác thực. Không thể thực hiện chia sẻ điểm.",
+  "sharePoint.error": "Có lỗi chuyển điểm người dùng. Vui lòng thử lại.",
+  "errorCreate": "Có lỗi tạo tài khoản người dùng quản trị. Vui lòng thử lại.",
+  "cannotUpdateUser": "Không thể cập nhật thông tin người dùng.",
+  "existUsernameOrPhone": "Tài khoản hoặc số điện thoại đã bị trùng."
+}

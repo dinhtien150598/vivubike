@@ -1,0 +1,11 @@
+{
+  "nameRequired": "Station's name is required.",
+  "notFound": "Station does not exist.",
+  "closing": "Station is closing.",
+  "endNotFound": "Your bicycle GPS location is out of range station. Please try again.",
+  "notGreaterThanParking": "The number of bicycles cannot be more than the number of parking.",
+  "closeMustAfterOpen": "Closing hours must be after opening hours.",
+  "notInRentalTime": "Station in close time. Can not be rent.",
+  "create.bicycleRental": "Bicycles are being rented. Unable to create station.",
+  "inactive": "Trạm xe đang được bảo trì/sửa chữa."
+}

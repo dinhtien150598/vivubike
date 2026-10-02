@@ -1,0 +1,6 @@
+{
+  "transactionDuplicate": "Mã giao dịch bị trùng. Vui lòng thử lại.",
+  "error": "Có lỗi khi tạo hóa dơn thanh toán. Vui lòng thử lại.",
+  "update.error": "Có lỗi khi lấy trạng thái thanh toán. Vui lòng thử lại.",
+  "notFound": "Giao dịch thanh toán không tồn tại."
+}

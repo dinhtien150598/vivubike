@@ -1,0 +1,7 @@
+{
+  "existed": "Mã SIM điện thoại đã tồn tại.",
+  "notFound": "SIM không tồn tại.",
+  "phoneExisted": "Số điện thoại SIM đã tồn tại.",
+  "errorUpdate": "Có lỗi khi cập nhật SIM. Vui lòng thử lại.",
+  "errorDelete": "Có lỗi khi xóa SIM. Vui lòng thử lại."
+}

@@ -1,0 +1,22 @@
+{
+  "email.notValid": "Email does not valid",
+  "phone.notValid": "Phone does not valid",
+  "identificationCode.length": "Identification Code must be at least 9 numbers and less than 15 numbers",
+  "phone.length": "Phone must be at least 9 numbers and less than 12 numbers",
+
+  "matchEnum": "[{field}] does not match: {enum}",
+  "matchRegex": "[{field}] does not match regex. Example: {example}",
+
+  "isNumber": "{name} must be a number",
+  "isArrayNumber": "{name} must be array number",
+  "isArrayString": "{name} must be array string",
+  "isString": "{name} must be a string",
+  "isRequired": "{name} is required",
+  "isBoolean": "{name} must be boolean",
+  "isObject": "{name} must be object",
+  "isDateString": "{name} must be date string YYYY-MM-DD",
+  "isFullDateString": "{name} must be date string. Example: 2022-06-24T03:23:42.887Z",
+  "isNumberString": "{name} must be number string",
+  "max": "{name} must be equal or less than {value}",
+  "min": "{name} must be equal or greater than {value}"
+}

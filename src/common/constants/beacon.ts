@@ -1,0 +1,1 @@
+export const LIST_IMEI_SETUP_BEACON = ['860470069507824'];

@@ -1,0 +1,125 @@
+# API Contract — ViVuBike Backend
+
+Tài liệu này là **cam kết định dạng response** giữa backend và frontend. Mọi endpoint HTTP tuân theo các quy tắc dưới đây (trừ danh sách webhook ghi rõ ở cuối).
+
+## 1. Envelope thành công — `{ data, meta }`
+
+Mọi response thành công có đúng 2 field:
+
+```jsonc
+// Endpoint đơn
+{ "data": { "id": 1, "name": "..." }, "meta": null }
+
+// Endpoint phân trang
+{
+  "data": [ /* ... */ ],
+  "meta": {
+    "page": 1,        // trang hiện tại (bắt đầu từ 1)
+    "pageSize": 10,   // số bản ghi mỗi trang
+    "total": 42,      // tổng số bản ghi khớp filter
+    "totalPage": 5    // tổng số trang
+  }
+}
+```
+
+## 2. Envelope lỗi — `{ data, meta, error }`
+
+Mọi lỗi (validation, business, 401/403/404/500…) có dạng:
+
+```jsonc
+{
+  "data": null,
+  "meta": null,
+  "error": {
+    "statusCode": 400,
+    "message": "Thông báo lỗi chính (string)",
+    "errors": ["chi tiết lỗi 1", "chi tiết lỗi 2"]   // tùy loại lỗi
+  }
+}
+```
+
+FE chỉ cần kiểm tra `body.error` để biết request thất bại.
+
+**Lỗi validation** (body/query không hợp lệ) có `statusCode: 400`, `message: "Validation failed"` và `errors` là mảng thông báo đã dịch theo ngôn ngữ (truyền `?lang=vi|en`).
+
+## 3. Thay đổi hành vi quan trọng
+
+| Thay đổi | Chi tiết |
+|---|---|
+| **Envelope bắt buộc** | Mọi endpoint trả `{ data, meta }` — FE đọc `body.data`. |
+| **Field lạ trong body/query → 400** | `whitelist + forbidNonWhitelisted`: property không có trong DTO bị từ chối. |
+| **Field nhạy cảm bị ẩn vĩnh viễn** | `password`, `refreshToken`, mã OTP không bao giờ xuất hiện trong response. |
+| **Phân trang thống nhất** | Query: `page` (từ 1), `pageSize` (mặc định 10). |
+| **Đường dẫn customer KHÔNG đổi** | `/auth/*`, `/user/profile`, `/bicycle/unlock`, `/rent/end`… giữ nguyên. |
+
+## 4. Xác thực — hai loại token (Round 2)
+
+| | Customer (app) | Admin (back-office) |
+|---|---|---|
+| Login | `POST /auth/login` (SĐT/username + password) | `POST /admin/auth/login` (username + password) |
+| Refresh | `POST /auth/refreshToken` | `POST /admin/auth/refresh` |
+| JWT claim | `type: "user"` | `type: "admin"` |
+| Secret | `JWT_KEY` | `JWT_KEY_ADMIN` (riêng — token loại này không dùng được cho loại kia, sẽ 401) |
+
+Login/register/refresh trả `{ data: { token, expiredTime, refreshToken } }` — `expiredTime` là **epoch milliseconds**.
+
+Bảng `user` chỉ chứa khách hàng; staff nằm ở bảng `admin` riêng. Phone/username unique **theo từng bảng** — SĐT admin trùng customer không gây xung đột, hai hệ thống đăng nhập độc lập.
+
+`GET /user/:id`, `GET /user/phone/:phone` giờ chỉ tra được customer.
+
+## 5. Round 2 — Route back-office chuyển sang `/admin/*`
+
+| Cũ | Mới |
+|---|---|
+| `POST /user` · `GET /user` | `POST /admin/users` · `GET /admin/users` |
+| `GET /user/admin` · `POST /user/create-admin` | `GET /admin/admins` · `POST /admin/admins` |
+| `GET /user/admin/:userId` | `GET /admin/users/:id` |
+| `PUT /user/:id` | `PUT /admin/users/:id` |
+| `POST /user/admin/:userId/deposit-point` | `POST /admin/users/:id/deposit-point` |
+| `POST /user/admin/:userId/toggle-status` | `POST /admin/users/:id/toggle-status` |
+| `POST /bicycle` · `PUT/DELETE /bicycle/:id` | `POST /admin/bicycles` · `PUT/DELETE /admin/bicycles/:id` |
+| `GET /bicycle/:id/get-log-history` | `GET /admin/bicycles/:id/get-log-history` |
+| `POST /bill/evict-user-point` | `POST /admin/bills/evict-user-point` |
+| `GET /bill` · `GET /bill/:id` | `GET /admin/bills` · `GET /admin/bills/:id` |
+| `GET /bill/:userId/list` · `GET /bill/user/:id` | `GET /admin/bills/by-user/:userId` · `GET /admin/bills/users/:id` |
+| `/coupon*` (template CRUD + send) | `/admin/coupons*` |
+| `POST /faq` · `PUT/DELETE /faq/:id` | `POST /admin/faqs` · `PUT/DELETE /admin/faqs/:id` |
+| `GET /file` · `GET/DELETE /file/:id` | `GET /admin/files` · `GET/DELETE /admin/files/:id` |
+| `POST /guide` · `PUT/DELETE /guide/:id` | `POST /admin/guides` · `PUT/DELETE /admin/guides/:id` |
+| `/kyc*` (duyệt/list) | `/admin/kyc*` (list theo user: `GET /admin/kyc/user/:userId`) |
+| `/lock` CRUD + position/manual-unlock/list-package | `/admin/locks*` |
+| `POST /news` · `PUT/DELETE /news/:id` | `POST /admin/news` · `PUT/DELETE /admin/news/:id` |
+| `/notification/send|sendTest|test-socket` | `/admin/notifications/send|send-test|test-socket` |
+| `/notification/template*` · `/notification/topic*` | `/admin/notifications/templates*` · `/admin/notifications/topics*` |
+| `/payment/method*` · `/payment/admin/*` | `/admin/payment-methods*` · `/admin/payments/*` |
+| `/rating*` (admin) | `/admin/ratings*` |
+| `/rent` admin CRUD/manual-end/refund | `/admin/rents*` |
+| `/report/incident*` (admin) | `/admin/reports/incident*` |
+| `POST /station` · `GET /station/admin(/:id)` · `PUT/DELETE /station/:id` | `POST /admin/stations` · `GET /admin/stations(/:id)` · `PUT/DELETE /admin/stations/:id` |
+| `GET/PUT /ticket/:id` | `GET/PUT /admin/tickets/:id` |
+| `/role*` · `/permission*` · `/statistic/*` · `/sim*` | `/admin/roles*` · `/admin/permissions*` · `/admin/statistics/*` · `/admin/sims*` |
+| `GET /api/list` | `GET /admin/apis/list` (**mới yêu cầu quyền** `VIEW_PERMISSION` — trước đây public) |
+
+Lưu ý: `POST /notification/sendTest` và `test-socket` trước đây không cần đăng nhập — giờ cần admin.
+
+## 6. Endpoint giữ định dạng riêng (webhook — FE không gọi các route này)
+
+- `POST /payment/callback`, `GET /payment/callback` (VTCPay)
+- `POST /payment/momo/callback`, `GET /payment/momo/callback` (MoMo redirect)
+- `POST /lock/message`, `POST /lock/message-data` (lock vendor server)
+- `GET /payment/:orderId/status` — tra trạng thái đơn, không guard (giữ nguyên hành vi cũ)
+- `GET /file/:imgPath` — **deprecated**, trả file nhị phân; chỉ còn cho URL cũ. Ảnh mới có URL tuyệt đối `https://storage.googleapis.com/...`.
+
+## 7. Swagger
+
+Khi `APP_ENV != production`, Swagger UI tại `/api` — các endpoint cốt lõi đã khai báo schema envelope (`EnvelopeOf*`, `PaginatedEnvelopeOf*`).
+
+## 8. Payment (Round 3)
+
+- Mã đơn mới có prefix **`VVB-`** (cũ `HSB-`).
+- Nạp điểm tối thiểu **10.000** (`amount < 10000` → 400).
+- Webhook đã **verify signature**: MoMo IPN (HMAC-SHA256 13 field), VTCPay callback (SHA-256 positional). Body sai ký → 400.
+- **Idempotent**: callback/IPN trùng lặp không cộng điểm lần 2.
+- Mapping mã lỗi MoMo: `0` thành công · `1006` hủy · `13`/`11` thất bại · `1000`/`1005` chờ (giữ PENDING).
+- `GET /payment/:orderId/status` giờ **yêu cầu token** và chỉ tra được đơn của chính mình.
+- Quan trọng: MoMo IPN thật gửi kèm `accessKey` — đã đưa vào whitelist DTO (trước đây mọi IPN thật bị 400).

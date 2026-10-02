@@ -1,0 +1,8 @@
+{
+    "notFound": "Role does not exist",
+    "existed": "Role have already existed",
+    "deleteable": "Role {roleName} can not delete",
+    "unique": "Role can not set to {roleName}",
+    "nameInvalid": "Role name is invalid",
+    "changeNameDefault": "Can not change name with default role"
+}

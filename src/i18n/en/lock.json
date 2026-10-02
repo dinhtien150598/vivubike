@@ -1,0 +1,23 @@
+{
+  "notFound": "Lock does not exist",
+  "codeRequired": "Code is required",
+  "codeExisted": "Code has been existed",
+  "bluetoothMACRequired": "Bluetooth MAC is required",
+  "bluetoothMACExisted": "Bluetooth MAC has been existed",
+  "IMEIRequired": "IMEI is required",
+  "IMEIExisted": "IMEI has been existed",
+  "phoneExisted": "Phone has been existed",
+  "notActive": "Lock does not active, cannot be rented.",
+  "bicycleRented": "Lock have been granted in bicycle. It have been rented",
+  "closeFirst": "You haven't locked the bicycle yet, close the bicycle lock first and try again",
+  "isLocked": "Your lock is already locked. Can not receive message",
+  "unlockAfter2Minutes": "Bicycle can be unlocked after 2 minutes. Time remaining: {remaningTime}",
+  "closeLock": "Please close the lock and try again",
+  "noGPS": "Bicycle lock is not receiving GPS, please try again or choose another one.",
+  "notNearStation": "Lock is not near station, lock must not be more than 30m away from the station",
+  "notSetupBicycle": "Lock has not been set up attach to any bike yet, cannot be rented.",
+  "cannotUnlock": "Cannot unlock bicycle lock. Lock no response or cannot unlock.",
+  "notNearLock": "Your location is not near bicycle, cannot unlock lock. Lock coordinates: {latLock}, {longLock}. User coordinates: {lat}, {long}. Distance {distance} m",
+  "alreadyUnlockTemp": "Cannot open temporary bicycle lock while lock is opening, please close bicycle lock and try again.",
+  "delete.existBicycleOrSim": "Cannot remove lock while assigned bicycle or SIM."
+}

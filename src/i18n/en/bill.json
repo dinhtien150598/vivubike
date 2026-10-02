@@ -1,0 +1,5 @@
+{
+  "notFound": "Bill does not exist",
+  "errorCreate": "There is a problem with create bill. Please try again.",
+  "userPointNotEnough": "User points smaller than required to withdraw points."
+}

@@ -1,0 +1,8 @@
+{
+  "notFound": "Ticket does not exist.",
+  "expired": "Ticket has been expired.",
+  "used": "Ticket has been used.",
+  "notFoundTicketDay": "Ticket's day not found. Please buy ticket first.",
+  "enoughPoint": "Not enough points to buy tickets.",
+  "create.error": "An error occurred while purchasing a bicycle rental ticket. Please try again."
+}

@@ -1,0 +1,7 @@
+{
+  "resendAfterSeconds": "Gửi lại mã otp sau {resendSeconds} giây nữa.",
+  "enterWrongOtp": "Bạn đã nhập sai mã OTP quá 5 lần. Mã OTP sẽ được gửi lại sau 30 phút nữa.",
+  "notFound": "Mã xác thực không đúng.",
+  "expired": "Mã xác thực đã hết hạn.",
+  "wrongCode": "Sai mã xác thực."
+}
