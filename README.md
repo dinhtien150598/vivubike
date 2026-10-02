@@ -69,7 +69,30 @@ Test nằm cạnh source dưới dạng `*.spec.ts` (`src/**/*.spec.ts`):
 
 CI (`.github/workflows/ci.yml`) chạy 2 job trên mỗi push vào `main` / pull request: `quality` (lint + build + test) và `migrations-check` (áp migration lên Postgres sạch, rồi `migration:generate` — fail nếu entity sinh ra migration mới, tức schema drift).
 
-Xác minh luồng trip end-to-end (rent → unlock → telemetry → end) hiện vẫn là bộ curl mock-telemetry thủ công (POST `/lock/message-data`) — chưa có e2e tự động vì cần RMQ + app đang chạy.
+Xác minh luồng trip end-to-end (rent → unlock → telemetry → end) từng là bộ curl mock-telemetry thủ công (POST `/lock/message-data`) — đã tự động hóa thành bộ e2e dưới đây.
+
+### E2E (HTTP ngoài, cần full stack)
+
+Bộ e2e tự động thay bộ curl thủ công: `test/e2e/*.e2e-spec.ts` chạy bằng vitest nhưng **không dùng Nest testing module** — gọi trực tiếp app đang chạy qua HTTP (`fetch`) và assert DB qua `pg`. Telemetry khóa được mô phỏng bằng `POST /lock/message-data` (webhook không auth khi `LOCK_WEBHOOK_SECRET` trống), trạng thái rent cập nhật bất đồng bộ qua RabbitMQ nên spec poll DB (`waitFor`, timeout 15s).
+
+Yêu cầu trước khi chạy:
+
+```sh
+docker compose up -d          # postgres (54322) + redis (6377) + rabbitmq (5673)
+npm run build && npm run start:prod &   # app trên :4000 (hoặc dev server đang chạy)
+curl localhost:4000/health    # {"status":"ok",...}
+```
+
+```sh
+npm run test:e2e
+```
+
+- Mỗi spec tự tạo fixture của nó (user KYC + ví 500000 điểm, trạm, xe LOCKED + khóa IMEI mới) bằng SQL với **suffix ngẫu nhiên** — các file chạy song song an toàn, không phụ thuộc thứ tự, không dọn row (DB CI dùng để vứt).
+- Cấu hình qua env: `E2E_BASE_URL` (mặc định `http://localhost:4000`), `E2E_DATABASE_URL` hoặc `POSTGRES_*` (mặc định `postgres://admin:admin123@localhost:54322/vivubike-dev`), `E2E_ADMIN_PASSWORD` (mặc định `admin123`).
+- Không có lock vendor thật (`LOCK_NEW_MODEL_URL` trống) → lệnh mở khóa fail-soft → rent luôn dừng ở `PENDING_RENT` trước khi telemetry xác nhận — đúng kịch bản assertion.
+- CI chạy job `e2e` (`.github/workflows/ci.yml`) với postgres/rabbitmq/redis services, app build + migration + seed rồi start `start:prod` trước khi `npm run test:e2e`.
+
+Các luồng được khóa: trip lifecycle đầy đủ (scan → unlock → telemetry ACTIVE/TEMPORARY → end → chuyến 2), debt gate (`/user/debt`, chặn unlock khi âm điểm, nạp xong thuê được), reservation (giữ xe / người khác bị chặn / holder CONVERTED / cancel hoàn điểm), coupon (template 20% → send → unlock trừ 40000 → USED, không redeem lại được), referral (apply mã → chuyến COMPLETED đầu → referrer +50000 + bill REFERRAL_REWARD, đúng 1 lần), vé tháng (mua −300k → ride miễn phí trong cửa sổ 30 ngày, cửa sổ không bị end trip ghi đè).
 
 ## Seed dữ liệu gốc
 

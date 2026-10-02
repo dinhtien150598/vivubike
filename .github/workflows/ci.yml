@@ -28,6 +28,121 @@ jobs:
 
       - run: npm test
 
+  e2e:
+    name: E2E (HTTP + DB against the real app)
+    runs-on: ubuntu-latest
+    needs: quality
+    services:
+      postgres:
+        image: postgres:14-alpine
+        env:
+          POSTGRES_USER: admin
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: vivubike-ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U admin -d vivubike-ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      rabbitmq:
+        image: rabbitmq:3-management
+        ports:
+          - 5672:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 12
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # One env block for BOTH the app process and vitest (specs read
+      # POSTGRES_* to build their pg connection string).
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: '5432'
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: vivubike-ci
+      RABBITMQ_HOST: localhost
+      RABBITMQ_PORT: '5672'
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+      RABBITMQ_QUEUE_NAME: vivubike
+      REDIS_HOST: localhost
+      REDIS_PORT: '6379'
+      PORT: '4000'
+      # admin seed fails loudly when these are missing (npm run seed)
+      ADMIN_USERNAME: admin
+      ADMIN_PASSWORD: admin123
+      ADMIN_PHONE: '0900000001'
+      JWT_KEY: ci-only-jwt-secret
+      JWT_KEY_EXPIRED: '1d'
+      JWT_KEY_REFRESH: ci-only-jwt-refresh-secret
+      JWT_KEY_REFRESH_EXPIRED: '14d'
+      JWT_KEY_ADMIN: ci-only-admin-secret
+      JWT_KEY_ADMIN_REFRESH: ci-only-admin-refresh-secret
+      # No lock vendor in CI => unlock fails soft => rent lands
+      # PENDING_RENT and the e2e suite asserts exactly that.
+      LOCK_NEW_MODEL_URL: ''
+      LOCK_WEBHOOK_SECRET: ''
+      # Firebase absent => serviceAccountKey require fails => guarded
+      # paths (FCM, phone auth) skip; e2e fixtures have no devices.
+      UPLOAD_DRIVER: local
+      APP_ENV: ci
+      APP_LOGGER: 'false'
+      CRONJOB: 'true'
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run build
+
+      - run: npm run migration:run
+
+      - run: npm run seed
+
+      - name: Start app in background
+        run: |
+          npm run start:prod > /tmp/app.log 2>&1 &
+          echo $! > /tmp/app.pid
+
+      - name: Wait for /health
+        run: |
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /tmp/health.json -w '%{http_code}' http://localhost:4000/health || true)
+            if [ "$code" = "200" ]; then
+              echo "app ready: $(cat /tmp/health.json)"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::app did not become healthy in 60s"; tail -50 /tmp/app.log; exit 1
+
+      - run: npm run test:e2e
+
+      - name: Stop app
+        if: always()
+        run: |
+          kill "$(cat /tmp/app.pid)" 2>/dev/null || true
+          tail -30 /tmp/app.log || true
+
   migrations-check:
     name: Migrations apply + schema drift
     runs-on: ubuntu-latest
