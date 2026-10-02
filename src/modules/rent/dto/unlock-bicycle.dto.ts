@@ -1,6 +1,6 @@
 import { TicketType } from '@modules/ticket/ticket.constant';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEnum, IsNumber, IsOptional } from 'class-validator';
+import { IsEnum, IsNumber, IsOptional, IsString } from 'class-validator';
 import { i18nValidationMessage } from 'nestjs-i18n';
 
 export class UnlockBicycleDto {
@@ -48,4 +48,17 @@ export class UnlockBicycleDto {
     example: 105.80677102746375,
   })
   long?: number;
+
+  @IsOptional()
+  @IsString({
+    message: i18nValidationMessage('validation.isString', {
+      name: 'couponCode',
+    }),
+  })
+  @ApiPropertyOptional({
+    description:
+      'Mã giảm giá áp dụng cho vé lượt (BLOCK). Bỏ trống khi không sử dụng.',
+    example: 'VIVU-WELCOME',
+  })
+  couponCode?: string;
 }

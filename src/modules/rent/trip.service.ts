@@ -8,6 +8,8 @@ import {
   TransactionType,
 } from '@modules/bill/bill.constant';
 import Bill from '@modules/bill/entities/bill.entity';
+import { CouponUserStatus } from '@modules/coupon/coupon.constant';
+import Coupon from '@modules/coupon/entities/coupon.entity';
 import Device from '@modules/device/entities/device.entity';
 import Lock from '@modules/lock/entities/lock.entity';
 import { BATTERY_READY_TO_USE } from '@modules/lock/lock.constant';
@@ -17,6 +19,7 @@ import { ReportService } from '@modules/report/report.service';
 import Station from '@modules/station/entities/station.entity';
 import { StationService } from '@modules/station/station.service';
 import { SystemConfig } from '@modules/system-config/entities/system-config.entity';
+import Ticket from '@modules/ticket/entities/ticket.entity';
 import TicketUser from '@modules/ticket/entities/ticketUser.entity';
 import { TicketStatus, TicketType } from '@modules/ticket/ticket.constant';
 import { TicketService } from '@modules/ticket/ticket.service';
@@ -230,7 +233,7 @@ export class TripService {
    * - 3: Thực hiện gọi lệnh mở khóa (giới hạn chờ 5s) và tạo hóa đơn thuê xe
    */
   async startRent(
-    { bicycleId, ticketType, lat, long }: UnlockBicycleDto,
+    { bicycleId, ticketType, lat, long, couponCode }: UnlockBicycleDto,
     user: User,
     lang: string,
   ) {
@@ -364,6 +367,9 @@ export class TripService {
         },
       });
 
+      // Task 2.2 — best-effort FCM; must not change the thrown 400
+      await this.sendLowBalanceNotice(getUser.id);
+
       throw new BadRequestException(message);
     } else {
       if (
@@ -379,6 +385,9 @@ export class TripService {
             point_recharge: pointRecharge,
           },
         });
+
+        // Task 2.2 — same best-effort FCM on the BLOCK points gate
+        await this.sendLowBalanceNotice(getUser.id);
 
         throw new BadRequestException(message);
       }
@@ -503,18 +512,92 @@ export class TripService {
       }
 
       let nRent: Rent;
+      // Task 2.1 — BLOCK-only coupon redemption state (assigned inside the
+      // transaction below; 0/undefined = no coupon redeemed)
+      let redeemedCoupon: Coupon;
+      let discount = 0;
+      let finalPrice = 0;
       await this.bicycleRepository.manager
         .transaction(async (transactionManager: EntityManager) => {
+          // Task 2.1 — coupon redemption, BLOCK path only (DAY tickets are
+          // pre-paid passes). Validated BEFORE any money write and marked
+          // USED inside this same transaction, so any later failure rolls
+          // the redemption back and a rejected attempt never consumes it.
+          if (ticketType === TicketType.BLOCK && trim(couponCode)) {
+            const coupon = await transactionManager
+              .getRepository(Coupon)
+              .findOne({
+                where: { code: trim(couponCode), user: { id: getUser.id } },
+              });
+            if (!coupon) {
+              const message: string = await this.i18n.t('coupon.notFound', {
+                lang,
+              });
+              throw new BadRequestException(message);
+            }
+            if (coupon.status !== CouponUserStatus.NOT_USED) {
+              const message: string = await this.i18n.t('coupon.used', {
+                lang,
+              });
+              throw new BadRequestException(message);
+            }
+            const now = dayjs();
+            const inWindow =
+              !now.isBefore(dayjs(coupon.startTime)) &&
+              !now.isAfter(dayjs(coupon.endTime));
+            if (!inWindow) {
+              const message: string = await this.i18n.t('coupon.expired', {
+                lang,
+              });
+              throw new BadRequestException(message);
+            }
+
+            // coupon.discount is a PERCENT (0-100, enforced by the
+            // template DTO @Max(100)) — the charge can never go negative.
+            const blockTicket = await transactionManager
+              .getRepository(Ticket)
+              .findOne({ where: { type: TicketType.BLOCK } });
+            if (blockTicket) {
+              discount = Math.max(
+                0,
+                Math.floor(
+                  (blockTicket.price *
+                    Math.min(100, Math.max(0, coupon.discount))) /
+                    100,
+                ),
+              );
+              finalPrice = Math.max(blockTicket.price - discount, 0);
+
+              // conditional claim re-checks NOT_USED at write time, so two
+              // concurrent unlocks cannot redeem the same coupon
+              const claim = await transactionManager
+                .getRepository(Coupon)
+                .update(
+                  { id: coupon.id, status: CouponUserStatus.NOT_USED },
+                  { status: CouponUserStatus.USED },
+                );
+              if (!claim.affected) {
+                const message: string = await this.i18n.t('coupon.used', {
+                  lang,
+                });
+                throw new BadRequestException(message);
+              }
+              redeemedCoupon = coupon;
+            }
+          }
+
           //  tạo vé BLOCK cho user nếu chưa có vé ngày
           ticketUser = await this.ticketService.useTicketUser(
             ticketUser,
             getUser,
             transactionManager,
+            redeemedCoupon ? finalPrice : undefined,
           );
           if (ticketType === TicketType.BLOCK) {
             // update điểm user nếu là vé ngày (BLOCK)
             const ticket = ticketUser.ticket;
-            const ticketPoint = ticket.price;
+            // Task 2.1 — charge the coupon-discounted price when redeemed
+            const ticketPoint = redeemedCoupon ? finalPrice : ticket.price;
             // lock + atomic deduction (the old read happened far outside the tx)
             await this.walletService.lockWallet(transactionManager, getUser.id);
             await this.walletService.adjust(transactionManager, getUser.id, {
@@ -543,7 +626,11 @@ export class TripService {
 
           // Tạo hóa đơn
           const nBill = new Bill();
-          nBill.ticket_price = ticketUser.ticket.price || 0;
+          // Task 2.1 — with a redeemed coupon the trip base is the
+          // discounted price actually charged (endRent totals build on it)
+          nBill.ticket_price = redeemedCoupon
+            ? finalPrice
+            : ticketUser.ticket.price || 0;
           nBill.action = BillAction.PAY_RENT;
           nBill.type = BillType.BALANCE;
           nBill.user = getUser;
@@ -643,6 +730,9 @@ export class TripService {
         status: isUnlockSuccess ? RentStatus.ACTIVE : RentStatus.PENDING_RENT,
         stateRent: isUnlockSuccess ? StateRent.ACTIVE : StateRent.PENDING_RENT,
         stateBicycle: isUnlockSuccess ? 'Đang mở' : 'Đang thực hiện thuê',
+        // Task 2.1 — coupon result for the FE (0 / null when none redeemed)
+        discount,
+        couponCode: redeemedCoupon ? redeemedCoupon.code : null,
       };
     } catch (error) {
       console.log('🛑️ ~ Errors [unLock]::::', error);
@@ -1867,17 +1957,29 @@ export class TripService {
     reason: string,
   ): Promise<void> {
     const ticketUser = rent.ticket;
-    const amount = ticketUser.ticket.price;
     const gUser = rent.user;
 
+    // Refund rules (money-leak fix):
+    //  - BLOCK: hoàn đúng số điểm ĐÃ TRỪ khi unlock (ticketUser.paidPrice
+    //    — đã trừ coupon giảm giá), không hoàn theo giá niêm yết.
+    //  - DAY: KHÔNG hoàn điểm — vé được trả lại NOT_USED (giá trị đầy đủ
+    //    vẫn thuộc về user). Code cũ hoàn ticket.price cho cả DAY, tạo
+    //    vòng lặp mua-vé → unlock → cancel để ấn điểm vô hạn.
+    let refundAmount = 0;
+    if (ticketUser.ticket.type === TicketType.BLOCK) {
+      refundAmount = Number(
+        ticketUser.paidPrice ?? ticketUser.ticket.price,
+      );
+    }
+
     const nBill = new Bill();
-    nBill.amount = amount;
-    nBill.points = amount;
+    nBill.amount = refundAmount;
+    nBill.points = refundAmount;
     nBill.action = BillAction.CANCEL_PENDING_RENT;
     nBill.userId = gUser.id;
     nBill.rentId = rent.id;
     nBill.transactionType = TransactionType.REVENUE;
-    nBill.ticket_price = amount;
+    nBill.ticket_price = refundAmount;
     await transactionManager.getRepository(Bill).save(nBill);
 
     this.tripStateService.assertTripTransition(
@@ -1903,10 +2005,12 @@ export class TripService {
     );
 
     // lock + atomic refund credit (was read-modify-write)
-    await this.walletService.lockWallet(transactionManager, gUser.id);
-    await this.walletService.adjust(transactionManager, gUser.id, {
-      points: Number(amount),
-    });
+    if (refundAmount > 0) {
+      await this.walletService.lockWallet(transactionManager, gUser.id);
+      await this.walletService.adjust(transactionManager, gUser.id, {
+        points: refundAmount,
+      });
+    }
 
     // update ticket user
     if (ticketUser.ticket.type === TicketType.DAY) {
@@ -2081,6 +2185,35 @@ export class TripService {
     }
 
     await this.sendEndRentWarning(userId, rentId);
+  }
+
+  /**
+   * Task 2.2 — best-effort low-balance FCM fired when a start-rent
+   * points gate rejects the request (debt gate / BLOCK ≥ 20000 gate).
+   * Same device-guard pattern as temporaryUnlock's battery warning;
+   * push failures are swallowed so the 400 the gate throws is intact.
+   * Data rides on sendNotiToMultipleDevice (sendNoticeToUser has no
+   * data parameter).
+   */
+  private async sendLowBalanceNotice(userId: number): Promise<void> {
+    try {
+      const userDevice = await getRepository(Device).find({
+        where: { userId },
+        order: { id: 'DESC' },
+      });
+      if (!userDevice.length) return;
+
+      await this.notificationService.sendNotiToMultipleDevice({
+        token: userDevice.map((i) => i.fcmToken),
+        payloadData: { type: 'LOW_BALANCE' },
+        title: 'ViVuBike — Số dư không đủ',
+        body: 'Tài khoản không đủ điểm để thuê xe. Vui lòng nạp thêm điểm và thử lại.',
+      });
+    } catch (error) {
+      this.logger.error(
+        `🛑️ ~ [startRent] low-balance notice failed::: ${error?.message}`,
+      );
+    }
   }
 
   /** Exact FCM warning ported from the old JobRegister cron body. */

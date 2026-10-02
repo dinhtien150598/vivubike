@@ -4,6 +4,7 @@
   "template.codeExisted": "Mã khuyến mãi đã tồn tại",
   "template.inactive": "Mã khuyến mại đang không hoạt động, không thể gửi",
   "template.startTimeGreaterEnd": "Thời gian bắt đầu không được lớn hơn hoặc bằng thời gian kết thúc",
-  "used": "Mã khuyến mãi đã sử dụng hoặc hết hạn, vui lòng chọn mã khác",
+  "used": "Mã khuyến mãi đã được sử dụng, vui lòng chọn mã khác",
+  "expired": "Mã khuyến mãi đã hết hạn hoặc chưa đến thời gian sử dụng",
   "invalid": "Mã khuyến mãi không hợp lệ, vui lòng chọn mã khác"
 }

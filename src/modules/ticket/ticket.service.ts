@@ -251,6 +251,13 @@ export class TicketService {
     ticketUser: TicketUser,
     user: User,
     transactionManager: EntityManager,
+    /**
+     * Task 2.1 — coupon-discounted charge for a NEW BLOCK ticket
+     * (coupon redemption path only). Undefined = full price, the
+     * pre-coupon behavior. The BUY_TICKET_BLOCK bill records this as
+     * amount/points/ticket_price.
+     */
+    blockPaidPrice?: number,
   ): Promise<TicketUser> {
     let saveTicketUser: TicketUser;
     if (!ticketUser) {
@@ -258,17 +265,21 @@ export class TicketService {
         where: { type: TicketType.BLOCK },
       });
 
+      const paidPrice = blockPaidPrice ?? ticketBlock.price;
+
       const nTicketUser = new TicketUser();
       nTicketUser.ticket = ticketBlock;
       nTicketUser.user = user;
       nTicketUser.status = TicketStatus.USED;
       nTicketUser.startTime = dayjs().toDate();
+      nTicketUser.paidPrice = paidPrice;
 
       const nBill = new Bill();
       nBill.user = user;
       nBill.action = BillAction.BUY_TICKET_BLOCK;
-      nBill.amount = ticketBlock.price;
-      nBill.ticket_price = ticketBlock.price;
+      nBill.amount = paidPrice;
+      nBill.points = paidPrice;
+      nBill.ticket_price = paidPrice;
       nBill.type = BillType.BALANCE;
       nBill.transactionType = TransactionType.REVENUE;
       await transactionManager.getRepository(Bill).save(nBill);

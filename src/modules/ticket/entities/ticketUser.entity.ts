@@ -41,6 +41,14 @@ class TicketUser {
   @Column({ nullable: true })
   ticketId: number;
 
+  /**
+   * Số điểm THỰC tế đã trừ khi kích hoạt vé này (BLOCK: sau coupon
+   * giảm giá). null = không có lần tính phí per-rent (vé DAY mua trước).
+   * Cancel/refund phải hoàn theo giá trị này, không theo ticket.price.
+   */
+  @Column({ nullable: true })
+  paidPrice: number;
+
   // ======relation====
   @JoinColumn({ name: 'userId', referencedColumnName: 'id' })
   @ManyToOne(() => User, (user) => user.tickets, { onDelete: 'CASCADE' })
