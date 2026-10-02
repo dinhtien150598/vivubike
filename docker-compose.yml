@@ -33,6 +33,12 @@ services:
       - 4000:4000
     env_file:
       - .env
+    # Task 3.2 — hybrid process: HTTP API + RMQ consumer + BullMQ
+    # workers. Split deployment: this stays (or PROCESS_ROLE=api +
+    # CRONJOB=false in .env for api-only replicas), the vivubike-worker
+    # service below takes the consumers.
+    environment:
+      PROCESS_ROLE: all
     # Production override (Task 3.3): point the app at PgBouncer instead
     # of postgres directly, i.e. in the production .env set
     #   POSTGRES_HOST=pgbouncer
@@ -46,6 +52,57 @@ services:
         [
           'CMD-SHELL',
           'curl -fsS http://localhost:$${PORT:-4000}/health || exit 1',
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    logging:
+      driver: 'json-file'
+      options:
+        max-size: '128mb'
+    networks:
+      - network-bridge
+
+  # Task 3.2 — the consumer process: RMQ microservice + BullMQ workers
+  # (same image/codebase, PROCESS_ROLE=worker). Runs NO migrations —
+  # the app service owns them, and the health-gated depends_on below
+  # starts the worker only after the app is healthy (schema ready).
+  # Until then restart: always covers the first-boot window.
+  #
+  # HTTP on this container serves /health + /metrics ONLY (the process
+  # listens on PORT + 1, i.e. .env PORT 4000 -> 4001) and is not routed
+  # user traffic. The healthcheck probes that port inside the container
+  # network; publish it (ports:) only if you scrape worker /metrics
+  # from outside compose.
+  vivubike-worker:
+    restart: always
+    build:
+      context: .
+      dockerfile: ./Dockerfile
+    container_name: vivubike-worker
+    depends_on:
+      postgres:
+        condition: service_started
+      rabbitmq:
+        condition: service_started
+      redis:
+        condition: service_started
+      vivubikebackend:
+        condition: service_healthy
+    # plain node — no migration:run/seed here (the app service owns them)
+    command: ['node', 'dist/main']
+    env_file:
+      - .env
+    environment:
+      PROCESS_ROLE: worker
+      CRONJOB: 'true'
+    healthcheck:
+      # worker role serves /health on PORT + 1 (Task 3.2)
+      test:
+        [
+          'CMD-SHELL',
+          'curl -fsS http://localhost:$$(($${PORT:-4000}+1))/health || exit 1',
         ]
       interval: 30s
       timeout: 5s

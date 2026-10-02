@@ -1,5 +1,8 @@
 import { SYSTEM_CONFIG } from '@common/constants/system-config.constant';
-import { getRepository } from '@common/utils/legacy-repository';
+import {
+  getRepository,
+  isLegacyDataSourceReady,
+} from '@common/utils/legacy-repository';
 import { NotificationService } from '@modules/notification/notification.service';
 import { SystemConfig } from '@modules/system-config/entities/system-config.entity';
 import { WalletService } from '@modules/user/wallet.service';
@@ -14,7 +17,9 @@ import {
   QUEUE_TRIP_JOBS,
 } from '@shared/queue/queue.constants';
 import { QueueService } from '@shared/queue/queue.service';
+import { ProcessRole, RUNTIME_ROLE } from '@shared/runtime/runtime.constants';
 import {
+  Inject,
   Injectable,
   Logger,
   OnModuleDestroy,
@@ -52,8 +57,11 @@ const LOCK_DEAD_AFTER_MINUTES = 15;
  *     in-memory JobRegister): JOB_WARNING_END_RENT and
  *     JOB_POSITION_INTERVAL_RESET.
  *
- * Workers only start when this deployment runs background jobs
- * (CRONJOB !== 'false') — same contract as TaskModule/NoCronJobModule.
+ * Workers only start when the process is a worker-capable role
+ * (PROCESS_ROLE ∈ {all, worker}, injected as RUNTIME_ROLE — Task 3.2
+ * keeps them out of api-only replicas) AND this deployment runs
+ * background jobs (CRONJOB !== 'false') — same contract as
+ * TaskModule/NoCronJobModule.
  */
 @Injectable()
 export class TripMaintenanceService
@@ -64,6 +72,7 @@ export class TripMaintenanceService
 
   constructor(
     private readonly queueService: QueueService,
+    @Inject(RUNTIME_ROLE) private readonly runtimeRole: ProcessRole,
     @InjectRepository(Rent)
     private rentRepository: Repository<Rent>,
     private readonly rentService: RentService,
@@ -77,31 +86,72 @@ export class TripMaintenanceService
 
   /**
    * onApplicationBootstrap (NOT onModuleInit): workers must start only
-   * after the legacy-DataSource bridge is ready — a repeatable job can
-   * fire the instant the worker starts, before onModuleInit ordering
-   * would have connected the DataSource.
+   * after the legacy-DataSource bridge is ready. A BullMQ Worker
+   * auto-starts consuming on construction, so constructing it mid-boot
+   * let an OVERDUE repeatable job (queue downtime >= one sweep cadence)
+   * run before DatabaseModule's bridge hook had fired — the first sweep
+   * died with "Legacy DataSource not initialized" (seen on cold boots).
+   * The startup is therefore deferred off this hook: the hook returns,
+   * the remaining bootstrap hooks run, then beginMaintenance() starts
+   * the consumers with everything wired. beginMaintenance additionally
+   * waits (bounded) for the bridge probe as belt and braces.
    */
-  async onApplicationBootstrap(): Promise<void> {
+  onApplicationBootstrap(): void {
+    // Task 3.2 — api-only replicas never own BullMQ workers: the
+    // worker process (PROCESS_ROLE=worker) consumes these queues.
+    if (this.runtimeRole === 'api') {
+      this.logger.log(
+        '[trip-maintenance] PROCESS_ROLE=api — BullMQ workers disabled (they run in the worker process)',
+      );
+      return;
+    }
     if (process.env.CRONJOB === 'false') {
       this.logger.log(
         '[trip-maintenance] CRONJOB=false — workers disabled in this deployment',
       );
       return;
     }
+    void this.beginMaintenance();
+  }
 
-    this.startWorkers();
+  /** Deferred worker startup — runs after all bootstrap hooks. */
+  private async beginMaintenance(): Promise<void> {
+    try {
+      // Wait out the legacy-DataSource bridge (bounded 5s — it is a
+      // sync assignment in DatabaseModule's bootstrap hook, so this
+      // normally does not loop at all).
+      for (let i = 0; i < 50 && !isLegacyDataSourceReady(); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      if (!isLegacyDataSourceReady()) {
+        this.logger.error(
+          '[trip-maintenance] legacy DataSource not ready after 5s — workers not started',
+        );
+        process.exit(1); // let the container supervisor retry the boot
+      }
 
-    // Idempotent on re-boot (stable repeat jobIds dedupe in BullMQ).
-    await this.queueService.ensureRepeatable(
-      QUEUE_MAINTENANCE,
-      JOB_AUTO_CANCEL_SWEEP,
-      SWEEP_AUTO_CANCEL_INTERVAL_MS,
-    );
-    await this.queueService.ensureRepeatable(
-      QUEUE_MAINTENANCE,
-      JOB_AUTO_END_OVERTIME_SWEEP,
-      SWEEP_AUTO_END_OVERTIME_INTERVAL_MS,
-    );
+      this.startWorkers();
+
+      // Idempotent on re-boot (stable repeat jobIds dedupe in BullMQ).
+      await this.queueService.ensureRepeatable(
+        QUEUE_MAINTENANCE,
+        JOB_AUTO_CANCEL_SWEEP,
+        SWEEP_AUTO_CANCEL_INTERVAL_MS,
+      );
+      await this.queueService.ensureRepeatable(
+        QUEUE_MAINTENANCE,
+        JOB_AUTO_END_OVERTIME_SWEEP,
+        SWEEP_AUTO_END_OVERTIME_INTERVAL_MS,
+      );
+    } catch (error) {
+      // Deferred off the hook, so a startup failure no longer fails
+      // Nest boot — surface it loudly and let the supervisor restart.
+      this.logger.error(
+        `[trip-maintenance] worker startup failed: ${error?.message}`,
+        error?.stack,
+      );
+      process.exit(1);
+    }
   }
 
   async onModuleDestroy(): Promise<void> {

@@ -49,10 +49,10 @@
 | # | Task | Size | Ghi chú |
 |---|---|---|---|
 | 3.1 ✅ | Logger pino (request-id) + Prometheus metrics `/metrics` + healthchecks `/health` | M ✅ done | Không quan sát được = không scale được |
-| 3.2 | **Tách telemetry consumer thành worker process riêng** (HTTP API ≠ RMQ consumer) | M | Bước đầu tách hybrid process |
+| 3.2 | **Tách telemetry consumer thành worker process riêng** (HTTP API ≠ RMQ consumer) | M | Bước đầu tách hybrid process. Code xong: env `PROCESS_ROLE` (`all`\|`api`\|`worker` — role 'api' không nối RMQ consumer và không chạy BullMQ workers; role 'worker' listen PORT+1 chỉ cho /health + /metrics), service `vivubike-worker` trong docker-compose |
 | 3.3 ✅ | PgBouncer sidecar + pool size qua `DB_POOL_SIZE` (fix: TypeORM pg dùng `extra.max`) | S ✅ done | |
 | 3.4 | **WebSocket trip state** (Socket.io + Redis adapter) thay FE polling | L | Dữ liệu Tracking đã có |
-| 3.5 | Batch telemetry writes + retention + partition bảng tracking/log theo tháng | M | Giảm write amplification |
+| 3.5 | Batch telemetry writes + retention + partition bảng tracking/log theo tháng | M | Giảm write amplification. Code xong: write-behind 2s cho UPDATE lock (last-write-wins/IMEI) + throttle emit `sync_status_user_rent` 30s/IMEI (LOCK/UNLOCK luôn emit); cron retention tracking 90 ngày (`TRACKING_RETENTION_DAYS`) batch 5000; index `idx_tracking_createdAt` + `idx_rent_status_startTime`. **Partition bảng tracking/log DEFER → 4.3** |
 | 3.6 | Read replica cho statistic/report | M | |
 | 3.7 | **CI pipeline + bộ test payment/trip** (mock telemetry đã có sẵn từ Round 4) | L | Nền tảng 0 test từ trước |
 | 3.8 | Review product: quirk debt-partial, DAY/BLOCK cùng giá | S | Chỉ quyết định, không code |
@@ -67,7 +67,7 @@
 |---|---|---|---|
 | 4.1 | Scale ngang API replicas + load balancer | M | Cần 1.6: hết cron in-memory |
 | 4.2 | RMQ consumer scaling theo queue depth | M | |
-| 4.3 | Warehouse/partition đầy đủ cho tracking/log + retention policy | M | |
+| 4.3 | Warehouse/partition đầy đủ cho tracking/log + retention policy | M | Defer từ 3.5: batch delete + `idx_tracking_createdAt` là path scale của Phase 3; native range partitioning theo tháng (kèm reorder PK/truy vấn partition-prune) làm ở Phase 4 khi data đủ lớn để đáng đổi |
 | 4.4 | **Đánh giá vendor lock**: SLA, auth, batch API / MQTT — nút thắt thật của hệ thống | M | Vendor là SPOF khi scale |
 | 4.5 | Multi-AZ + failover Postgres | L | |
 

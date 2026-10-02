@@ -11,6 +11,7 @@ import {
   Inject,
   Injectable,
   Logger,
+  OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
@@ -58,8 +59,29 @@ import { ListAllPackageLockDto } from './dto/list-all-package-lock.dto';
 const { LOCK_QR_URL, UPLOAD_FOLDER } = process.env;
 
 @Injectable()
-export class LockService implements OnModuleInit {
+export class LockService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(LockService.name);
+
+  /**
+   * Task 3.5 — telemetry write-behind: packets for one IMEI within this
+   * window collapse into a single Lock UPDATE (last-write-wins per
+   * field) instead of one UPDATE per packet.
+   */
+  private static readonly LOCK_WRITE_FLUSH_MS = 2_000;
+  /**
+   * Task 3.5 — sync_status_user_rent emit throttle for the
+   * HEARTBEAT/LOCK_STATUS/POSITION protocols (LOCK/UNLOCK always emit —
+   * they drive the rent state machine).
+   */
+  private static readonly SYNC_EMIT_THROTTLE_MS = 30_000;
+
+  /** IMEI → pending collapsed UPDATE + its flush timer. */
+  private pendingLockUpdates = new Map<
+    string,
+    { timer: NodeJS.Timeout; update: QueryDeepPartialEntity<Lock> }
+  >();
+  /** IMEI → last sync_status_user_rent emit (epoch ms) for the 30s throttle. */
+  private lastSyncEmitAt = new Map<string, number>();
 
   constructor(
     @InjectRepository(Lock)
@@ -79,6 +101,80 @@ export class LockService implements OnModuleInit {
   // ==========init=========
   async onModuleInit() {
     this.initLockQrImage();
+  }
+
+  /**
+   * Task 3.5 — on graceful shutdown (enableShutdownHooks in main.ts),
+   * flush whatever the write-behind buffer still holds: at most one
+   * pending UPDATE per IMEI is lost on a hard kill, none on SIGTERM.
+   */
+  async onModuleDestroy(): Promise<void> {
+    const entries = [...this.pendingLockUpdates.entries()];
+    this.pendingLockUpdates.clear();
+    for (const [, pending] of entries) clearTimeout(pending.timer);
+    await Promise.all(
+      entries.map(([imei, pending]) =>
+        this.flushLockUpdate(imei, pending.update),
+      ),
+    );
+    this.lastSyncEmitAt.clear();
+  }
+
+  /** True when this IMEI may emit sync_status_user_rent again (30s throttle). */
+  private syncEmitThrottlePassed(IMEI: string): boolean {
+    const last = this.lastSyncEmitAt.get(IMEI);
+    return !last || Date.now() - last >= LockService.SYNC_EMIT_THROTTLE_MS;
+  }
+
+  /**
+   * Merge a packet's fields into the write-behind buffer for IMEI
+   * (last-write-wins per field). The first packet schedules the flush
+   * deadline; later packets inside the window just merge into it.
+   */
+  private bufferLockUpdate(
+    IMEI: string,
+    update: QueryDeepPartialEntity<Lock>,
+  ): void {
+    const pending = this.pendingLockUpdates.get(IMEI);
+    if (pending) {
+      Object.assign(pending.update, update);
+      return;
+    }
+    const timer = setTimeout(() => {
+      const entry = this.pendingLockUpdates.get(IMEI);
+      this.pendingLockUpdates.delete(IMEI);
+      if (entry) void this.flushLockUpdate(IMEI, entry.update);
+    }, LockService.LOCK_WRITE_FLUSH_MS);
+    // A 2s telemetry flush must never be what keeps the process alive.
+    timer.unref();
+    this.pendingLockUpdates.set(IMEI, { timer, update: { ...update } });
+  }
+
+  /** Detach the IMEI's pending update (caller merges + flushes it). */
+  private takePendingLockUpdate(IMEI: string): QueryDeepPartialEntity<Lock> {
+    const pending = this.pendingLockUpdates.get(IMEI);
+    if (pending) {
+      clearTimeout(pending.timer);
+      this.pendingLockUpdates.delete(IMEI);
+      return pending.update;
+    }
+    return {};
+  }
+
+  /** One Lock UPDATE by IMEI; true when a row matched. */
+  private async flushLockUpdate(
+    IMEI: string,
+    update: QueryDeepPartialEntity<Lock>,
+  ): Promise<boolean> {
+    try {
+      const result = await getRepository(Lock).update({ IMEI }, update);
+      return !!result?.affected;
+    } catch (error) {
+      this.logger.error(
+        `[telemetry-buffer] Lock update failed for IMEI ${IMEI}: ${error?.message}`,
+      );
+      return false;
+    }
   }
 
   async initLockQrImage() {
@@ -971,19 +1067,36 @@ export class LockService implements OnModuleInit {
       }
 
       if (Object.keys(updateData).length) {
-        // update: lock
-        const lockUpdated = await getRepository(Lock).update(
-          {
-            IMEI: IMEI,
-          },
-          updateData,
-        );
-        if (lockUpdated.affected && isQueue) {
-          this.client.emit('sync_status_user_rent', {
-            IMEI: IMEI,
-            sendNoti,
-            saveTracking,
-          });
+        // Task 3.5 — write-behind batching + emit throttle.
+        // Emit-worthy packets (LOCK/UNLOCK always — they drive the rent
+        // state machine; HEARTBEAT/LOCK_STATUS/POSITION at most once per
+        // IMEI per 30s) flush this IMEI's pending buffer TOGETHER with
+        // this packet in ONE UPDATE before emitting: the consumer
+        // (TripService.applyTelemetryPacket) re-reads the lock row, so
+        // the write must land first. All other packets merge into the
+        // 2-second write-behind window instead of hitting the DB.
+        const protocol = message?.protocol;
+        const emitEligible =
+          isQueue &&
+          (protocol === ProtocolLock.LOCK ||
+            protocol === ProtocolLock.UNLOCK ||
+            this.syncEmitThrottlePassed(IMEI));
+
+        if (emitEligible) {
+          const merged = this.takePendingLockUpdate(IMEI);
+          // this packet's fields win over anything buffered earlier
+          Object.assign(merged, updateData);
+          const affected = await this.flushLockUpdate(IMEI, merged);
+          if (affected) {
+            this.lastSyncEmitAt.set(IMEI, Date.now());
+            this.client.emit('sync_status_user_rent', {
+              IMEI: IMEI,
+              sendNoti,
+              saveTracking,
+            });
+          }
+        } else {
+          this.bufferLockUpdate(IMEI, updateData);
         }
       }
 

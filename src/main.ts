@@ -19,6 +19,11 @@ import { AppModule } from './app.module';
 import { LoggerInterceptor } from '@common/interceptors/logger.interceptor';
 import { EnvelopeI18nValidationExceptionFilter } from '@common/utils/i18n-validation-exception.filter';
 import { RABBITMQ_CLIENT } from '@shared/rabbitmq/rabbitmq.constants';
+import {
+  ProcessRole,
+  resolveWorkerHttpPort,
+  RUNTIME_ROLE,
+} from '@shared/runtime/runtime.constants';
 
 // Firebase credentials are gitignored; without them the API still
 // boots — only FCM push / phone auth / Storage features are disabled.
@@ -67,6 +72,12 @@ async function bootstrap(): Promise<void> {
   const port = +configService.get<number>('port');
   const app_url_ssl = configService.get('app_url_ssl');
   const app_logger = configService.get('app_logger');
+  // Task 3.2 — which process type am I? Resolved once by RuntimeModule
+  // (PROCESS_ROLE env, default 'all'): 'all' = hybrid (HTTP + RMQ
+  // consumer + BullMQ workers), 'api' = HTTP only, 'worker' = RMQ
+  // consumer + BullMQ workers + HTTP health/metrics on PORT + 1.
+  const role = app.get<ProcessRole>(RUNTIME_ROLE);
+
   const serverIpUrl = appEnv === 'production' ? appUrl : `${appUrl}:${port}`;
   console.log('🚀️ ~ serverIpUrl', serverIpUrl);
 
@@ -109,27 +120,35 @@ async function bootstrap(): Promise<void> {
     });
   }
 
-  // add rabbitmq microservice
-  const rabbitmq = configService.get('rabbitmq');
-  const rabbitmqUrl = `amqp://${rabbitmq.user}:${rabbitmq.password}@${rabbitmq.host}:${rabbitmq.port}`;
-  const queueName = rabbitmq.queue;
-  await app.connectMicroservice<MicroserviceOptions>({
-    transport: Transport.RMQ,
-    options: {
-      urls: [rabbitmqUrl],
-      queue: queueName,
-      noAck: false,
-      queueOptions: {
-        durable: true,
+  // add rabbitmq microservice — ONLY when this process consumes the
+  // queue (roles 'all' and 'worker'). In role 'api' the @EventPattern
+  // handlers stay declared but are never bound: without
+  // connectMicroservice Nest registers no RMQ listener, so the api
+  // process consumes nothing. Task 3.2.
+  if (role === 'all' || role === 'worker') {
+    const rabbitmq = configService.get('rabbitmq');
+    const rabbitmqUrl = `amqp://${rabbitmq.user}:${rabbitmq.password}@${rabbitmq.host}:${rabbitmq.port}`;
+    const queueName = rabbitmq.queue;
+    await app.connectMicroservice<MicroserviceOptions>({
+      transport: Transport.RMQ,
+      options: {
+        urls: [rabbitmqUrl],
+        queue: queueName,
+        noAck: false,
+        queueOptions: {
+          durable: true,
+        },
       },
-    },
-  });
-  app.startAllMicroservices();
+    });
+    app.startAllMicroservices();
+  }
 
   // Connect the publisher eagerly: a lazy first-connect mid-traffic
   // raced its reply consumer and crashed the process (406 "reply
   // consumer cannot acknowledge"). Errors are logged, not fatal —
-  // amqp-connection-manager reconnects on its own.
+  // amqp-connection-manager reconnects on its own. Needed in EVERY
+  // role: role 'api' publishes telemetry events for the worker process
+  // to consume (Task 3.2), the worker publishes sync_bicycle_in_station.
   const publisher = app.get(RABBITMQ_CLIENT);
   try {
     await publisher.connect();
@@ -147,11 +166,32 @@ async function bootstrap(): Promise<void> {
     );
   }
 
-  await app.listen(port);
+  // SIGTERM/SIGINT run Nest lifecycle hooks (OnModuleDestroy): the
+  // telemetry write-behind buffer flushes and BullMQ workers close
+  // instead of dying mid-flight. No-op for normal requests.
+  app.enableShutdownHooks();
+
+  // Task 3.2 — the HTTP listener: 'all'/'api' serve user traffic on
+  // PORT; 'worker' serves /health + /metrics for the container
+  // healthcheck and Prometheus on PORT + 1 (WORKER_HTTP_PORT overrides)
+  // — user traffic is not routed there. In every role the RMQ consumer
+  // ('all'/'worker') and the BullMQ workers (role ≠ 'api', CRONJOB on)
+  // hold the event loop, so the process stays alive without HTTP.
+  const httpPort = role === 'worker' ? resolveWorkerHttpPort() : port;
+  await app.listen(httpPort);
+  Logger.log(
+    `🚀 ~ PROCESS_ROLE=${role} — HTTP on :${httpPort}, RMQ consumer ${
+      role === 'api' ? 'OFF' : 'ON'
+    }, BullMQ workers gated by CRONJOB + role`,
+    'NestApplication',
+  );
   if (appEnv === 'production') {
     Logger.log(`🚀 ~ App running at ${appUrl}/api`, 'NestApplication');
   } else {
-    Logger.log(`🚀 ~ App running at ${appUrl}:${port}/api`, 'NestApplication');
+    Logger.log(
+      `🚀 ~ App running at ${appUrl}:${httpPort}/api`,
+      'NestApplication',
+    );
   }
 }
 

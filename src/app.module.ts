@@ -53,6 +53,7 @@ import { MetricsModule } from '@shared/metrics/metrics.module';
 import { QueueModule } from '@shared/queue/queue.module';
 import { RabbitmqModule } from '@shared/rabbitmq/rabbitmq.module';
 import { RedisModule } from '@shared/redis/redis.module';
+import { RuntimeModule } from '@shared/runtime/runtime.module';
 import { SystemConfigModule } from './modules/system-config/system-config.module';
 import { SocketModule } from '@shared/socket/socket.module';
 import { StringeeModule } from '@shared/stringee/stringee.module';
@@ -145,6 +146,7 @@ import { StringeeModule } from '@shared/stringee/stringee.module';
     SocketModule,
     RabbitmqModule,
     QueueModule,
+    RuntimeModule,
     RedisModule,
     MetricsModule,
     LockCommandModule,

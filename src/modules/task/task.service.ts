@@ -19,6 +19,7 @@ import { RentStatus } from '../rent/rent.constant';
 import { SystemConfigService } from '../system-config/system-config.service';
 import { SystemConfig } from '../system-config/entities/system-config.entity';
 import Station from '../station/entities/station.entity';
+import Tracking from '../tracking/entities/tracking.entity';
 
 /**
  * Legacy @Cron housekeeping (GPS interval near stations, log retention).
@@ -172,6 +173,64 @@ export class TaskService {
       timeExec: Date.now() - start,
       deleteAffected: resultDelete.affected,
     });
+  }
+
+  /**
+   * Task 3.5 — Tracking retention: GPS points older than
+   * TRACKING_RETENTION_DAYS (default 90; 0 disables) are deleted in
+   * batches so a backlog never holds the table in one huge statement.
+   * Postgres has no DELETE ... LIMIT — batch via delete-by-subselect,
+   * RETURNING id to count what each pass removed. Batches of 5000,
+   * capped at 1000 batches per hourly run (5M rows); a larger backlog
+   * simply continues next hour.
+   *
+   * Table partitioning of tracking/log was DEFERRED to Phase 4.3 —
+   * batch delete + the idx_tracking_createdAt index are the Phase-3
+   * scalable path.
+   */
+  @Cron('40 2 0-23/1 * * *')
+  async removeTrackingOlderThanRetention(): Promise<void> {
+    const days = Number(process.env.TRACKING_RETENTION_DAYS ?? 90);
+    if (!Number.isFinite(days) || days <= 0) {
+      this.logger.debug(
+        '[tracking-retention] disabled (TRACKING_RETENTION_DAYS <= 0)',
+      );
+      return;
+    }
+
+    const start = Date.now();
+    const cutoff: Date = dayjs().subtract(days, 'day').toDate();
+    const BATCH_SIZE = 5000;
+    const MAX_BATCHES = 1000;
+    let deletedTotal = 0;
+
+    try {
+      for (let batch = 0; batch < MAX_BATCHES; batch++) {
+        const deletedRows: { id: number }[] = await getRepository(
+          Tracking,
+        ).query(
+          `DELETE FROM "tracking" WHERE id IN (
+             SELECT id FROM "tracking" WHERE "createdAt" < $1 LIMIT $2
+           ) RETURNING id`,
+          [cutoff, BATCH_SIZE],
+        );
+        const affected = Array.isArray(deletedRows) ? deletedRows.length : 0;
+        deletedTotal += affected;
+        if (affected < BATCH_SIZE) break;
+      }
+
+      if (deletedTotal > 0) {
+        this.logger.log(
+          `[tracking-retention] deleted ${deletedTotal} tracking rows older than ${days}d`,
+        );
+      }
+      this.logger.debug('exec removeTrackingOlderThanRetention', {
+        timeExec: Date.now() - start,
+        deleteAffected: deletedTotal,
+      });
+    } catch (error) {
+      console.log('[tracking-retention]🛑️ ~ Errors ', error);
+    }
   }
 
   // ====== queue ==========

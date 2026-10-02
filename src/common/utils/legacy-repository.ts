@@ -17,6 +17,16 @@ export function setLegacyDataSource(ds: DataSource): void {
   legacyDataSource = ds;
 }
 
+/**
+ * True once DatabaseModule has run setLegacyDataSource. Consumers that
+ * start in parallel with boot (BullMQ workers — see
+ * TripMaintenanceService) use it to wait out the bootstrap instead of
+ * racing the bridge hook.
+ */
+export function isLegacyDataSourceReady(): boolean {
+  return legacyDataSource !== null;
+}
+
 export function getRepository<Entity extends ObjectLiteral>(
   target: EntityTarget<Entity> | string,
 ): Repository<Entity> {
