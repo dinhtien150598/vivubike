@@ -72,49 +72,11 @@ export class LockController {
     }
   }
 
-  // cảnh báo chuyến đi sắp hết tiền
-  @EventPattern('schedule_warning_end_rent')
-  async scheduleWarningEndRent(
-    @Payload() payload: { userId: number; sheduleTime: string; rentId: number },
-    @Ctx() context: RmqContext,
-  ) {
-    try {
-      await this.lockService.scheduleWarningEndRent(
-        +payload.userId,
-        payload.sheduleTime,
-        +payload.rentId,
-      );
-      this.ack(context);
-    } catch (error) {
-      console.log(
-        '[EventPattern-schedule_warning_end_rent]🛑️ ~ Errors ',
-        error,
-      );
-      this.drop(context);
-    }
-  }
+  // cảnh báo chuyến đi sắp hết tiền (schedule_warning_end_rent) và telemetry
+  // (sync_status_user_rent) đã chuyển sang rent/trip.controller — rent module
+  // owns the trip lifecycle
 
   // ======= Queue excute =========
-
-  // using rabbitmq for save status lock
-  @EventPattern('sync_status_user_rent')
-  async queueSyncStatusUserRent(
-    @Payload()
-    payload: { IMEI: string; sendNoti?: boolean; saveTracking?: boolean },
-    @Ctx() context: RmqContext,
-  ) {
-    try {
-      await this.lockService.queueSyncStatusUserRent(
-        payload.IMEI,
-        payload?.sendNoti,
-        payload?.saveTracking,
-      );
-      this.ack(context);
-    } catch (error) {
-      console.log('[EventPattern-sync_status_user_rent]🛑️ ~ Errors ', error);
-      this.drop(context);
-    }
-  }
 
   @EventPattern('check_lock_open_by_rent')
   async queueCheckLockOpenByRent(

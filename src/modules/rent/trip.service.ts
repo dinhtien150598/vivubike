@@ -1,0 +1,2024 @@
+import { getRepository } from '@common/utils/legacy-repository';
+import { RABBITMQ_CLIENT } from '@shared/rabbitmq/rabbitmq.constants';
+import { Status } from '@modules/bicycle/bicycle.constants';
+import Bicycle from '@modules/bicycle/entities/bicycle.entity';
+import {
+  BillAction,
+  BillType,
+  TransactionType,
+} from '@modules/bill/bill.constant';
+import Bill from '@modules/bill/entities/bill.entity';
+import Device from '@modules/device/entities/device.entity';
+import Lock from '@modules/lock/entities/lock.entity';
+import { BATTERY_READY_TO_USE } from '@modules/lock/lock.constant';
+import { JobRegisterService } from '@modules/job-register/job-register.service';
+import { NotificationService } from '@modules/notification/notification.service';
+import Report from '@modules/report/entities/report.entity';
+import { ReportService } from '@modules/report/report.service';
+import Station from '@modules/station/entities/station.entity';
+import { StationService } from '@modules/station/station.service';
+import { SystemConfig } from '@modules/system-config/entities/system-config.entity';
+import TicketUser from '@modules/ticket/entities/ticketUser.entity';
+import { TicketStatus, TicketType } from '@modules/ticket/ticket.constant';
+import { TicketService } from '@modules/ticket/ticket.service';
+import Tracking from '@modules/tracking/entities/tracking.entity';
+import Admin from '@modules/admin/entities/admin.entity';
+import User from '@modules/user/entities/user.entity';
+import { WalletService } from '@modules/user/wallet.service';
+import {
+  BadRequestException,
+  HttpStatus,
+  Inject,
+  Injectable,
+  Logger,
+} from '@nestjs/common';
+import { ClientProxy } from '@nestjs/microservices';
+import { InjectRepository } from '@nestjs/typeorm';
+import {
+  getDistance,
+  parseLatLngLocation,
+  promiseDelay1s,
+  promiseDelay2s,
+} from '@common/utils/common';
+import * as dayjs from 'dayjs';
+import * as timezone from 'dayjs/plugin/timezone';
+import * as utc from 'dayjs/plugin/utc';
+import { pick, trim } from 'lodash';
+import { I18nService } from 'nestjs-i18n';
+import { EntityManager, In, Repository } from 'typeorm';
+import { getMessaging } from 'firebase-admin/messaging';
+import { LockCommandService } from '@shared/lock-command/lock-command.service';
+import { EndRentDto } from './dto/end-rent.dto';
+import { ManualEndRentDto } from './dto/manual-end-rent.dto';
+import { TemporaryUnlockBicycleDto } from './dto/tempo-unlock-bicycle.dto';
+import { UnlockBicycleDto } from './dto/unlock-bicycle.dto';
+import { RentTrace } from './entities/rent-trace.entity';
+import Rent from './entities/rent.entity';
+import {
+  MIN_POINTS_TO_PAYMENT,
+  PaymentStatus,
+  RentStatus,
+  StateBicycle,
+  StateRent,
+  StateRentTrace,
+  StatusRentTrace,
+} from './rent.constant';
+import { RentService } from './rent.service';
+import { TripStateService } from './trip-state.service';
+
+dayjs.extend(utc);
+dayjs.extend(timezone);
+
+/**
+ * Owns the ENTIRE trip lifecycle: start rent (unlock), temporary unlock,
+ * scan-QR pre-rent check, end rent, cancel/unlock pending rent, manual
+ * (admin) end, the telemetry state machine and the warning-end-rent job.
+ *
+ * Every Rent.status / Bicycle.status write goes through TripStateService:
+ * user-facing paths assert (illegal transition = 400), the telemetry
+ * handler checks + skips with a warning (packets are at-least-once and
+ * may arrive late — a stale packet must never resurrect a trip).
+ */
+@Injectable()
+export class TripService {
+  private readonly logger = new Logger(TripService.name);
+
+  constructor(
+    @InjectRepository(Rent)
+    private rentRepository: Repository<Rent>,
+    @InjectRepository(RentTrace)
+    private rentTraceRepository: Repository<RentTrace>,
+    @InjectRepository(Bicycle)
+    private bicycleRepository: Repository<Bicycle>,
+    @InjectRepository(Tracking)
+    private trackingRepository: Repository<Tracking>,
+    private readonly i18n: I18nService,
+    private readonly rentService: RentService,
+    private readonly stationService: StationService,
+    private readonly ticketService: TicketService,
+    private readonly walletService: WalletService,
+    private readonly notificationService: NotificationService,
+    private readonly tripStateService: TripStateService,
+    private readonly jobRegisterService: JobRegisterService,
+    private readonly reportService: ReportService,
+    private readonly lockCommandService: LockCommandService,
+    @Inject(RABBITMQ_CLIENT)
+    private client: ClientProxy,
+  ) {}
+
+  private async createWithTransaction(
+    entity: Rent,
+    transactionManager: EntityManager,
+  ): Promise<Rent> {
+    return transactionManager.getRepository(Rent).save(entity);
+  }
+
+  private async setLocked(bicycle: Bicycle, transactionManager: EntityManager) {
+    this.tripStateService.assertBicycleTransition(
+      bicycle.status,
+      Status.LOCKED,
+    );
+    return transactionManager
+      .getRepository(Bicycle)
+      .update({ id: bicycle.id }, { status: Status.LOCKED });
+  }
+
+  // ========lock package from database============
+  /** Port of LockService.respUnlockLock via the shared LockCommandService. */
+  private async respUnlockLock(IMEI: string): Promise<boolean> {
+    let isUnlockSuccess = false;
+    const unlockCommand = await this.lockCommandService.unlock(IMEI);
+    if (!unlockCommand.success) {
+      return isUnlockSuccess;
+    }
+
+    isUnlockSuccess = true;
+    await promiseDelay2s();
+
+    return isUnlockSuccess;
+  }
+
+  // [GET - /bicycle/scan/:code]
+  async scanLockByCode(
+    user: User,
+    code: string,
+    lang: string,
+  ): Promise<Bicycle> {
+    console.log('🚀️ ~ code', code);
+    const lock = await getRepository(Lock).findOne({
+      where: { code: trim(code) },
+      relations: ['bicycle', 'bicycle.station'],
+    });
+    if (!lock) {
+      const message: string = await this.i18n.t('lock.notFound', {
+        lang,
+      });
+
+      throw new BadRequestException(message);
+    }
+
+    if (!lock?.isActive) {
+      const message: string = await this.i18n.t('lock.notActive', {
+        lang,
+      });
+
+      throw new BadRequestException(message);
+    }
+
+    const bicycle = lock.bicycle;
+    if (!bicycle) {
+      const message: string = await this.i18n.t('lock.notSetupBicycle', {
+        lang,
+      });
+
+      throw new BadRequestException(message);
+    }
+    if (
+      bicycle.status === Status.RENTAL ||
+      bicycle.status === Status.PENDING_RENT ||
+      bicycle.status === Status.TEMPORARY
+    ) {
+      const message: string = await this.i18n.t('bicycle.rentingByOtherUser', {
+        lang,
+      });
+
+      throw new BadRequestException(message);
+    }
+
+    const isNewModel = lock.isNewModel;
+    if (isNewModel) {
+      this.logger.log(
+        `Emit [position_interval_scan_qr] IMEI: [${lock.IMEI || ''}]`,
+      );
+      this.client.emit('position_interval_scan_qr', { IMEI: lock.IMEI || '' });
+
+      /**
+       * @TODO :turn on beacon scan lock (if lock in startion)
+       */
+      await this.lockCommandService.beaconSearchAgain(lock.IMEI);
+
+      const diffTimeHeartBeatSent = dayjs().diff(
+        dayjs(lock.lastHeartbeatSent).toDate(),
+        'minute',
+      );
+
+      if (diffTimeHeartBeatSent > 15) {
+        // Khóa không có kết nối/không hoạt động
+        const message: string = await this.i18n.t('lock.noGPS', {
+          lang,
+        });
+
+        throw new BadRequestException(message);
+      }
+
+      await promiseDelay1s();
+    }
+
+    return bicycle;
+  }
+
+  // [POST - /bicycle/unlock]
+  /**
+   * @WHAT :Mở khóa xe và thuê xe
+   * @TODO :
+   * - 1: Kiểm tra trạng thái xe (hoạt động, trong trạm, đã gán khóa, chưa thuê) và vé
+   * - 2: Kiểm tra trạng thái khóa (có kết nối gps, hoạt động, % pin đạt yc, tọa độ khóa chính xác)
+   * - 3: Thực hiện gọi lệnh mở khóa (giới hạn chờ 5s) và tạo hóa đơn thuê xe
+   */
+  async startRent(
+    { bicycleId, ticketType, lat, long }: UnlockBicycleDto,
+    user: User,
+    lang: string,
+  ) {
+    const getUser = await getRepository(User).findOne({
+      where: { id: user.id },
+    });
+    if (!getUser) throw new BadRequestException('User not found');
+
+    // Bắt buộc định danh (KYC) trước khi thuê xe
+    if (!getUser.isVerifyKyc) {
+      throw new BadRequestException(
+        await this.i18n.t('rent.start.kycRequired', { lang }),
+      );
+    }
+
+    let bicycle = await this.bicycleRepository.findOne({
+      where: { id: bicycleId },
+      relations: ['station', 'locks'],
+    });
+    if (!bicycle) {
+      const message: string = await this.i18n.t('bicycle.notFound', {
+        lang,
+      });
+      throw new BadRequestException(message);
+    }
+    if (bicycle.status !== Status.LOCKED) {
+      const message: string = await this.i18n.t('bicycle.rented', {
+        lang,
+      });
+      throw new BadRequestException(message);
+    }
+
+    // xe không hoạt động
+    if (!bicycle.isActive) {
+      const message: string = await this.i18n.t('bicycle.notActive', {
+        lang,
+      });
+      throw new BadRequestException(message);
+    }
+    // Xe chưa setup khóa
+    const lock: Lock = bicycle.locks?.[0];
+    if (!lock) {
+      const message: string = await this.i18n.t('bicycle.lockNotSetup', {
+        lang,
+      });
+      throw new BadRequestException(message);
+    }
+    // xe chưa setup trạm
+    if (!bicycle?.station) {
+      const message: string = await this.i18n.t('bicycle.notInStation', {
+        lang,
+      });
+      throw new BadRequestException(message);
+    }
+    const station = bicycle.station;
+    if (!lock.isLocked) {
+      const message: string = await this.i18n.t('rent.start.lockOpen', {
+        lang,
+      });
+      throw new BadRequestException(message);
+    }
+    const inRentalTime = await this.stationService.checkRentalTime(station);
+    // Ngoài thời gian thuê
+    if (!inRentalTime) {
+      const message: string = await this.i18n.t('station.notInRentalTime', {
+        lang,
+      });
+      throw new BadRequestException(message);
+    }
+
+    // Check thuê xe quá 5 lần hay chưa
+    const isMaxRent = await this.rentService.checkMaxRent(user);
+    if (isMaxRent) {
+      const message: string = await this.i18n.t('bicycle.maxRent', {
+        lang,
+      });
+      throw new BadRequestException(message);
+    }
+
+    let ticketUser: TicketUser;
+    // Nếu vé ngày => check tồn tại vé ngày user
+    if (ticketType === TicketType.DAY) {
+      ticketUser = await this.ticketService.findTicketDayUser(user);
+      if (!ticketUser) {
+        const message: string = await this.i18n.t('ticket.notFoundTicketDay', {
+          lang,
+        });
+        throw new BadRequestException(message);
+      }
+    }
+
+    const systemConfig = await getRepository(SystemConfig).findOne({
+      where: {},
+    });
+    const diffTime = lock.lastHeartbeatSent
+      ? dayjs().diff(dayjs(lock.lastHeartbeatSent).toDate(), 'minute')
+      : 100;
+    this.logger.debug('🚀️ ~ [unlock - lastHeartbeatSent]:::', {
+      diffTime,
+      lastHeartbeatSent: lock.lastHeartbeatSent,
+    });
+
+    if (diffTime > 15 || !lock.lat || !lock.long) {
+      await this.lockCommandService.status(lock.IMEI);
+      const message: string = await this.i18n.t('rent.lockNoResponse', {
+        lang,
+      });
+      throw new BadRequestException(message);
+    }
+
+    const batteryPercent = lock.battery;
+    if (batteryPercent < BATTERY_READY_TO_USE) {
+      const message: string = await this.i18n.t('rent.lockLowBattery', {
+        lang,
+      });
+      throw new BadRequestException(message);
+    }
+
+    const uPoint = getUser.points;
+    /**
+     * @WHAT :tam thoi bo check diem no
+     */
+    if (getUser.points < 0) {
+      const pointRecharge = MIN_POINTS_TO_PAYMENT + Math.abs(getUser.points);
+      const message: string = await this.i18n.t('rent.start.debtPoint', {
+        lang,
+        args: {
+          points: pointRecharge,
+          debt_point: Math.abs(getUser.points),
+          min_point_rent: MIN_POINTS_TO_PAYMENT,
+        },
+      });
+
+      throw new BadRequestException(message);
+    } else {
+      if (
+        getUser.points < MIN_POINTS_TO_PAYMENT &&
+        ticketType === TicketType.BLOCK
+      ) {
+        const pointRecharge = MIN_POINTS_TO_PAYMENT - getUser.points;
+        const message: string = await this.i18n.t('rent.notEnoughPayment', {
+          lang,
+          args: {
+            points: MIN_POINTS_TO_PAYMENT,
+            user_point: Math.abs(getUser.points),
+            point_recharge: pointRecharge,
+          },
+        });
+
+        throw new BadRequestException(message);
+      }
+    }
+
+    // Cập nhật trạng thái xe - đã thuê
+    this.tripStateService.assertBicycleTransition(
+      bicycle.status,
+      Status.PENDING_RENT,
+    );
+    const respUpdateBicycle = await this.bicycleRepository.update(
+      {
+        id: bicycleId,
+        status: Status.LOCKED,
+      },
+      { status: Status.PENDING_RENT },
+    );
+    if (!respUpdateBicycle.affected) {
+      const message: string = await this.i18n.t('bicycle.rentingByOtherUser', {
+        lang,
+      });
+      throw new BadRequestException(message);
+    }
+
+    let distanceBetweenUserAndStation: number;
+    let distanceBetweenLockAndStation: number;
+    let distanceBetweenUserAndBicycle: number;
+
+    const nRentTrace = new RentTrace();
+    nRentTrace.bicycle_id = bicycle.id;
+    nRentTrace.lock_id = lock.id;
+    nRentTrace.IMEI = lock.IMEI;
+    nRentTrace.lat_user = lat || null;
+    nRentTrace.long_user = long || null;
+    nRentTrace.user_id = getUser.id;
+    nRentTrace.state = StateRentTrace.START_RENT;
+    nRentTrace.start_time = dayjs().toDate();
+    nRentTrace.lat_lock = lock.lat || null;
+    nRentTrace.long_lock = lock.long || null;
+
+    try {
+      this.client.emit('position_interval_scan_qr', {
+        IMEI: lock.IMEI,
+      });
+
+      const bicycleLocation = parseLatLngLocation(lock.lat, lock.long);
+      const stationLocation = parseLatLngLocation(station.lat, station.long);
+      distanceBetweenLockAndStation = getDistance(
+        { lat: bicycleLocation.lat, long: bicycleLocation.long },
+        { lat: stationLocation.lat, long: stationLocation.long },
+      );
+
+      if (lat && long) {
+        const userLocation = parseLatLngLocation(lat, long);
+        distanceBetweenUserAndBicycle = getDistance(
+          { lat: userLocation.lat, long: userLocation.long },
+          { lat: bicycleLocation.lat, long: bicycleLocation.long },
+        );
+        distanceBetweenUserAndStation = getDistance(
+          { lat: userLocation.lat, long: userLocation.long },
+          { lat: stationLocation.lat, long: stationLocation.long },
+        );
+
+        nRentTrace.distance =
+          distanceBetweenUserAndStation === 0
+            ? 0
+            : (distanceBetweenUserAndStation ?? null);
+        nRentTrace.distance_user_bicycle =
+          distanceBetweenUserAndBicycle === 0
+            ? 0
+            : (distanceBetweenUserAndBicycle ?? null);
+      }
+
+      nRentTrace.distance_bicycle_station =
+        distanceBetweenLockAndStation === 0
+          ? 0
+          : (distanceBetweenLockAndStation ?? null);
+
+      const gLock = await getRepository(Lock).findOne({
+        where: { id: lock.id },
+      });
+
+      const diffTimeBeacon = gLock.lastBeaconSent
+        ? dayjs().diff(dayjs(gLock.lastBeaconSent).toDate(), 'minute')
+        : 100;
+      if (
+        distanceBetweenLockAndStation >
+          systemConfig.block_distance_bicycle_and_station &&
+        diffTimeBeacon > 15
+      ) {
+        if (diffTimeBeacon > 15 && gLock.lastBeaconSent) {
+          await this.lockCommandService.beaconSearchAgain(lock.IMEI);
+
+          nRentTrace.message = 'Không tìm thấy gói tin beacon (<= 15p)';
+          nRentTrace.status = StatusRentTrace.FAIL;
+
+          const message: string = await this.i18n.t(
+            'rent.lockNoRealtimeLocation',
+          );
+          throw new BadRequestException(message);
+        }
+
+        if (
+          distanceBetweenLockAndStation >
+          systemConfig.block_distance_bicycle_and_station
+        ) {
+          const message: string = await this.i18n.t(
+            'rent.locationNotNearStation',
+            {
+              lang,
+              args: {
+                maxDistance: systemConfig.block_distance_bicycle_and_station,
+                distanceBicycleAndStation: distanceBetweenLockAndStation,
+              },
+            },
+          );
+          nRentTrace.message = message;
+          nRentTrace.status = StatusRentTrace.FAIL;
+
+          throw new BadRequestException(message);
+        }
+      }
+
+      let nRent: Rent;
+      await this.bicycleRepository.manager
+        .transaction(async (transactionManager: EntityManager) => {
+          //  tạo vé BLOCK cho user nếu chưa có vé ngày
+          ticketUser = await this.ticketService.useTicketUser(
+            ticketUser,
+            getUser,
+            transactionManager,
+          );
+          if (ticketType === TicketType.BLOCK) {
+            // update điểm user nếu là vé ngày (BLOCK)
+            const ticket = ticketUser.ticket;
+            const ticketPoint = ticket.price;
+            // lock + atomic deduction (the old read happened far outside the tx)
+            await this.walletService.lockWallet(transactionManager, getUser.id);
+            await this.walletService.adjust(transactionManager, getUser.id, {
+              points: -ticketPoint,
+            });
+          }
+
+          /**
+           * @TODO :Thực hiện tạo bản ghi thuê xe
+           */
+          const rentEntity = new Rent();
+          rentEntity.bicycle = bicycle;
+          rentEntity.stationStart = station;
+          rentEntity.ticket = ticketUser;
+          rentEntity.user = getUser;
+          rentEntity.status = RentStatus.PENDING_RENT;
+          rentEntity.paymentStatus = PaymentStatus.UNPAID;
+          rentEntity.startTime = dayjs().toDate();
+
+          nRent = await this.createWithTransaction(
+            rentEntity,
+            transactionManager,
+          );
+
+          nRentTrace.rent = nRent;
+
+          // Tạo hóa đơn
+          const nBill = new Bill();
+          nBill.ticket_price = ticketUser.ticket.price || 0;
+          nBill.action = BillAction.PAY_RENT;
+          nBill.type = BillType.BALANCE;
+          nBill.user = getUser;
+          nBill.rent = nRent;
+          await transactionManager.getRepository(Bill).save(nBill);
+        })
+        .catch(async (error) => {
+          console.log('🛑️ ~ Errors [unlock]:::', error);
+          nRentTrace.message = error?.message || null;
+          throw error;
+        });
+
+      /**
+       * @WHAT : check trạng thái khóa xe (mở hay đóng)
+       * - nếu có gói tin mở khóa -> thực hiện update trạng thái thuê (ACTIVE), rentTrace
+       * - nếu k có gói tin mở khóa -> thực hiện update rentTrace
+       */
+      let isUnlockSuccess = false;
+      let isLockOpen = false;
+      if (lock.isNewModel) {
+        isUnlockSuccess = await this.respUnlockLock(lock.IMEI);
+        const lockData = await getRepository(Lock).findOne({
+          where: { id: lock.id },
+        });
+        if (!lockData.isLocked) {
+          isLockOpen = true;
+        }
+      }
+
+      if (isUnlockSuccess) {
+        nRentTrace.status = StatusRentTrace.SUCCESS;
+        nRentTrace.is_unlocked = true;
+        nRentTrace.message = isLockOpen
+          ? 'Mở khóa thành công'
+          : 'Đang chờ bản tin khoá mở';
+
+        // DB row is PENDING_RENT since the claim above; confirm → RENTAL / stay
+        this.tripStateService.assertBicycleTransition(
+          Status.PENDING_RENT,
+          isLockOpen ? Status.RENTAL : Status.PENDING_RENT,
+        );
+        bicycle.status = isLockOpen ? Status.RENTAL : Status.PENDING_RENT;
+        bicycle = await this.bicycleRepository.save(bicycle);
+
+        this.tripStateService.assertTripTransition(
+          RentStatus.PENDING_RENT,
+          RentStatus.ACTIVE,
+        );
+        nRent.status = RentStatus.ACTIVE;
+        if (isLockOpen) {
+          nRent.unlock_success = true;
+        }
+        nRent = await this.rentRepository.save(nRent);
+      }
+
+      if (!isUnlockSuccess) {
+        nRentTrace.is_unlocked = false;
+        nRentTrace.message =
+          'Thực hiện thuê xe thành công, chưa nhận bản tin mở khoá.';
+        nRentTrace.status = StatusRentTrace.IN_PROGESS;
+
+        // position interval for pending rent (scan qr)
+        this.client.emit('position_interval_scan_qr', {
+          IMEI: lock.IMEI,
+        });
+      }
+      // queue check lock is open
+      this.client.emit('check_lock_open_by_rent', {
+        IMEI: lock.IMEI,
+      });
+
+      // queue schedule end rent
+      const minuteRent = nRent.ticket.ticket.minutesForOriginalPrice;
+      const sheduleTime = dayjs(nRent.startTime)
+        .add(minuteRent - 10, 'minute')
+        .toDate();
+      this.client.emit('schedule_warning_end_rent', {
+        userId: getUser.id,
+        rentId: nRent.id,
+        sheduleTime: sheduleTime,
+      });
+
+      const pickData = pick(nRent, [
+        'id',
+        'paymentStatus',
+        'startTime',
+        'totalRentMinutes',
+        'status',
+        'createdAt',
+        'unlock_success',
+        'unlocked_at',
+      ]);
+
+      return {
+        ...pickData,
+        // Trạng thái thật sau persist: PENDING_RENT khi khóa chưa xác nhận mở
+        status: isUnlockSuccess ? RentStatus.ACTIVE : RentStatus.PENDING_RENT,
+        stateRent: isUnlockSuccess ? StateRent.ACTIVE : StateRent.PENDING_RENT,
+        stateBicycle: isUnlockSuccess ? 'Đang mở' : 'Đang thực hiện thuê',
+      };
+    } catch (error) {
+      console.log('🛑️ ~ Errors [unLock]::::', error);
+      // Chỉ hoàn tác claim của chính request này (PENDING_RENT → LOCKED),
+      // không đè trạng thái mới hơn mà telemetry có thể đã ghi.
+      await this.bicycleRepository.update(
+        {
+          id: bicycleId,
+          status: Status.PENDING_RENT,
+        },
+        { status: Status.LOCKED },
+      );
+      if (error?.status === HttpStatus.BAD_REQUEST) {
+        throw error;
+      } else {
+        throw new BadRequestException(error);
+      }
+    } finally {
+      await this.rentTraceRepository.save(nRentTrace);
+    }
+  }
+
+  /**
+   * @TODO : mở khóa tạm xe
+   */
+  async temporaryUnlock(
+    { bicycleId, lat, long, rentId }: TemporaryUnlockBicycleDto,
+    user: User,
+    lang: string,
+  ) {
+    const getUser = await getRepository(User).findOne({
+      where: { id: user.id },
+    });
+
+    let queryBuilder = this.rentRepository
+      .createQueryBuilder('rent')
+      .leftJoinAndSelect('rent.user', 'user')
+      .leftJoinAndSelect('rent.bicycle', 'bicycle')
+      .leftJoinAndSelect('bicycle.locks', 'locks')
+      .andWhere('user.id = :uId', { uId: user.id })
+      .andWhere('bicycle.id = :bId', { bId: bicycleId })
+      .andWhere('rent.status IN (:...rStatus)', {
+        rStatus: [
+          RentStatus.TEMPORARY,
+          RentStatus.ACTIVE,
+          RentStatus.PENDING_RENT,
+        ],
+      });
+    if (rentId) {
+      queryBuilder = queryBuilder.andWhere('rent.id = :rId', { rId: rentId });
+    }
+
+    const rent = await queryBuilder.getOne();
+    const bicycle = rent?.bicycle;
+    const lock: Lock = rent?.bicycle?.locks?.[0];
+    if (!rent || !bicycle || !lock) {
+      const message: string = await this.i18n.t('rent.notFound', {
+        lang,
+      });
+      throw new BadRequestException(message);
+    }
+
+    if (!lock.isLocked || rent.status !== RentStatus.TEMPORARY) {
+      const message: string = await this.i18n.t('lock.alreadyUnlockTemp', {
+        lang,
+      });
+      throw new BadRequestException(message);
+    }
+
+    let timeCloseLock;
+    if (lock.lastLockedTime) {
+      timeCloseLock = dayjs(lock.lastLockedTime);
+    } else {
+      timeCloseLock = dayjs(rent.updatedAt);
+    }
+    const timeOpenLockAfter2M = dayjs(timeCloseLock).add(2, 'minute').toDate();
+    const timeNow = dayjs().toDate();
+    if (dayjs(timeNow).isBefore(timeOpenLockAfter2M)) {
+      const diffTime = dayjs(timeOpenLockAfter2M).diff(timeNow, 'second');
+      const minuteRemaining = Math.floor(diffTime / 60);
+      const secondRemaining = diffTime - minuteRemaining * 60;
+      const timeRemaining = `${minuteRemaining}p${secondRemaining}s`;
+      const message: string = await this.i18n.t('lock.unlockAfter2Minutes', {
+        lang,
+        args: {
+          remaningTime: timeRemaining,
+        },
+      });
+      throw new BadRequestException(message);
+    }
+
+    const nRentTrace = new RentTrace();
+    nRentTrace.user_id = user.id;
+    nRentTrace.bicycle_id = bicycle.id;
+    nRentTrace.rent_id = rent.id;
+    nRentTrace.lock_id = lock.id;
+    nRentTrace.IMEI = lock.IMEI;
+    nRentTrace.lat_user = lat || null;
+    nRentTrace.long_user = long || null;
+    nRentTrace.state = StateRentTrace.UNLOCK_TEMP;
+    nRentTrace.start_time = dayjs().toDate();
+    nRentTrace.lat_lock = lock.lat;
+    nRentTrace.long_lock = lock.long;
+
+    let distanceBetweenUserAndBicycle: number;
+    try {
+      const isNewModel = lock.isNewModel;
+      let unlockSuccess = false;
+      if (isNewModel) {
+        const batteryPercent = lock.battery;
+        if (batteryPercent < BATTERY_READY_TO_USE) {
+          // send noti
+          const userDevice = await getRepository(Device).find({
+            where: { userId: rent.userId },
+            order: { id: 'DESC' },
+          });
+          if (userDevice.length) {
+            const tokens = userDevice.map((i) => i.fcmToken);
+            const title = `Thông báo trạng thái khóa xe`;
+            const content = `Khóa xe: ${bicycle.name} pin đang yếu (<20%). Vui lòng sạc pin cho khóa hoặc để khóa ngoài trời.`;
+
+            await this.notificationService.sendNoticeToUser({
+              content,
+              title,
+              tokens,
+              user: getUser,
+            });
+          }
+        }
+
+        const userLocation = parseLatLngLocation(lat, long);
+        const bicycleLocation = parseLatLngLocation(lock.lat, lock.long);
+
+        distanceBetweenUserAndBicycle = getDistance(
+          { lat: userLocation.lat, long: userLocation.long },
+          { lat: bicycleLocation.lat, long: bicycleLocation.long },
+        );
+
+        if (lat && long) {
+          const userLocation = parseLatLngLocation(lat, long);
+          distanceBetweenUserAndBicycle = getDistance(
+            { lat: userLocation.lat, long: userLocation.long },
+            { lat: bicycleLocation.lat, long: bicycleLocation.long },
+          );
+          nRentTrace.distance_user_bicycle =
+            distanceBetweenUserAndBicycle === 0
+              ? 0
+              : (distanceBetweenUserAndBicycle ?? null);
+        }
+
+        /**
+         * @TODO :thuc hien mo khoa xe
+         */
+        unlockSuccess = await this.respUnlockLock(lock.IMEI);
+      }
+
+      let isLockOpen = false;
+      if (unlockSuccess) {
+        const gLock = await getRepository(Lock).findOne({
+          where: { id: lock.id },
+        });
+        if (gLock.isLocked) {
+          this.client.emit('check_lock_open_by_temporary', {
+            IMEI: lock.IMEI,
+          });
+        } else {
+          isLockOpen = true;
+        }
+      }
+
+      if (!unlockSuccess) {
+        const message: string = await this.i18n.t('rent.lockCannotOpen', {
+          lang,
+        });
+        nRentTrace.status = StatusRentTrace.IN_PROGESS;
+        nRentTrace.is_unlocked = false;
+        nRentTrace.message =
+          'Thực hiện mở khoá tạm, không nhận được bản tin mở khoá.';
+
+        this.client.emit('check_lock_open_by_temporary', {
+          IMEI: lock.IMEI,
+        });
+
+        throw new BadRequestException(message);
+      }
+
+      nRentTrace.status = StatusRentTrace.SUCCESS;
+      nRentTrace.message = isLockOpen
+        ? 'Mở khoá tạm thành công'
+        : 'Đang thực hiện mở khoá';
+
+      this.tripStateService.assertTripTransition(
+        rent.status,
+        RentStatus.ACTIVE,
+      );
+      this.tripStateService.assertBicycleTransition(
+        bicycle.status,
+        Status.RENTAL,
+      );
+
+      await Promise.all([
+        this.rentRepository.update(
+          { id: rent.id },
+          {
+            status: RentStatus.ACTIVE,
+          },
+        ),
+        this.bicycleRepository.update(
+          { id: bicycle.id },
+          { status: Status.RENTAL },
+        ),
+      ]);
+
+      const pickData = pick(rent, [
+        'id',
+        'paymentStatus',
+        'startTime',
+        'totalRentMinutes',
+        'status',
+        'createdAt',
+        'unlock_success',
+        'unlocked_at',
+      ]);
+
+      return {
+        ...pickData,
+        status: RentStatus.ACTIVE,
+        stateRent: StateRent.ACTIVE,
+        stateBicycle: StateBicycle.UNLOCKED,
+      };
+    } catch (error) {
+      console.log('🛑️ ~ Errors [unlockTemp]:::', error);
+      if (error?.status === HttpStatus.BAD_REQUEST) {
+        throw error;
+      } else {
+        throw new BadRequestException(error);
+      }
+    } finally {
+      await this.rentTraceRepository.save(nRentTrace);
+    }
+  }
+
+  /**
+   * @TODO :Kết thúc chuyến đi
+   * @returns
+   */
+  async endRent(
+    { bicycleId, location, rentId, stationId }: EndRentDto,
+    user: User,
+    lang: string,
+  ) {
+    const { lat, long } = location;
+    const getUser = await getRepository(User).findOne({
+      where: { id: user.id },
+      relations: ['devices'],
+    });
+
+    let queryBuilder = this.rentRepository
+      .createQueryBuilder('rent')
+      .leftJoinAndSelect('rent.user', 'user')
+      .leftJoinAndSelect('rent.bicycle', 'bicycle')
+      .leftJoinAndSelect('rent.stationStart', 'stationStart')
+      .leftJoinAndSelect('rent.ticket', 'ticketUser')
+      .leftJoinAndSelect('ticketUser.ticket', 'ticket')
+      .leftJoinAndSelect('rent.bill', 'bill')
+      .leftJoinAndSelect('bicycle.locks', 'locks')
+      .andWhere('user.id = :uId', { uId: user.id })
+      .andWhere('bicycle.id = :bId', { bId: bicycleId });
+    if (rentId) {
+      queryBuilder = queryBuilder.andWhere('rent.id = :rId', { rId: rentId });
+    }
+
+    const rent: Rent = await queryBuilder.orderBy('rent.id', 'DESC').getOne();
+    if (!rent) {
+      const message: string = await this.i18n.t('rent.notFound', { lang });
+      throw new BadRequestException(message);
+    }
+    const bicycle = rent.bicycle;
+    const lock: Lock = bicycle?.locks?.[0];
+    const startStation = rent.stationStart;
+    if (rent.status == RentStatus.COMPLETED) {
+      const message: string = await this.i18n.t('rent.completed', {
+        lang,
+      });
+      throw new BadRequestException(message);
+    }
+    if (rent.status !== RentStatus.TEMPORARY || !lock?.isLocked) {
+      const message: string = await this.i18n.t('rent.closeLockBeforeEndRent', {
+        lang,
+      });
+      throw new BadRequestException(message);
+    }
+
+    // rentTrace
+    const nRentTrace = new RentTrace();
+    nRentTrace.user_id = user.id;
+    nRentTrace.bicycle_id = bicycle.id;
+    nRentTrace.rent_id = rent.id;
+    nRentTrace.lock_id = lock.id;
+    nRentTrace.IMEI = lock.IMEI;
+    nRentTrace.lat_user = lat;
+    nRentTrace.long_user = long;
+    nRentTrace.state = StateRentTrace.END_RENT;
+    nRentTrace.start_time = dayjs().toDate();
+
+    // lấy trạm gần nhất theo vị trí user
+    let stationEnd: Station;
+    if (stationId) {
+      stationEnd = await getRepository(Station).findOne({
+        where: { id: stationId },
+      });
+      if (!stationEnd) {
+        const message: string = await this.i18n.t(
+          'rent.returnLocationNotValid',
+          {
+            lang,
+          },
+        );
+        nRentTrace.status = StatusRentTrace.FAIL;
+        nRentTrace.message = message;
+        await this.rentTraceRepository.save(nRentTrace);
+
+        throw new BadRequestException(message);
+      }
+    } else {
+      const listStation = await this.stationService.nearest(lat, long, 0.2);
+      const gStationEndId = listStation[0]?.id || listStation[0]?.stationId;
+      if (!gStationEndId) {
+        const message: string = await this.i18n.t(
+          'rent.returnLocationNotValid',
+          {
+            lang,
+          },
+        );
+        nRentTrace.status = StatusRentTrace.FAIL;
+        nRentTrace.message = message;
+        await this.rentTraceRepository.save(nRentTrace);
+
+        throw new BadRequestException(message);
+      }
+      stationEnd = await getRepository(Station).findOne({
+        where: { id: gStationEndId },
+      });
+    }
+
+    this.tripStateService.assertTripTransition(
+      rent.status,
+      RentStatus.PENDING_RETURN,
+    );
+    const respUpdateRent = await this.rentRepository.update(
+      {
+        id: rent.id,
+        status: RentStatus.TEMPORARY,
+      },
+      {
+        status: RentStatus.PENDING_RETURN,
+      },
+    );
+    if (!respUpdateRent.affected) {
+      const message: string = await this.i18n.t('rent.endRent.processing', {
+        lang,
+      });
+      throw new BadRequestException(message);
+    }
+
+    const isNewModel = lock.isNewModel;
+    let distanceBetweenUserAndStation: number;
+    let distanceBetweenLockAndStation: number;
+    let distanceBetweenUserAndBicycle: number;
+    let latLockData = lock.lat;
+    let longLockData = lock.long;
+
+    try {
+      if (isNewModel) {
+        await this.lockCommandService.beaconSearchAgain(lock.IMEI);
+        // position interval for end rent
+        this.logger.log(
+          `Emit [position_interval_endrent] IMEI: [${lock.IMEI || ''}]`,
+        );
+        this.client.emit('position_interval_endrent', {
+          IMEI: lock.IMEI || '',
+        });
+
+        const systemConfig = await getRepository(SystemConfig).findOne({
+          where: {},
+        });
+        let bicycleLocation = parseLatLngLocation(latLockData, longLockData);
+        const stationLocation = parseLatLngLocation(
+          stationEnd.lat,
+          stationEnd.long,
+        );
+
+        let isContinue = false;
+        for (let i = 0; i < 5; i++) {
+          const gLock = await getRepository(Lock).findOne({
+            where: { id: lock.id },
+          });
+          latLockData = gLock.lat;
+          longLockData = gLock.long;
+          bicycleLocation = parseLatLngLocation(latLockData, longLockData);
+          distanceBetweenLockAndStation = getDistance(
+            { lat: bicycleLocation.lat, long: bicycleLocation.long },
+            { lat: stationLocation.lat, long: stationLocation.long },
+          );
+          const diffTimeBeaconSent = gLock.lastBeaconSent
+            ? dayjs().diff(dayjs(gLock.lastBeaconSent).toDate(), 'minute')
+            : 100;
+
+          if (
+            diffTimeBeaconSent <= 15 ||
+            distanceBetweenLockAndStation <=
+              systemConfig.block_distance_bicycle_and_station
+          ) {
+            isContinue = true;
+            break;
+          }
+
+          await promiseDelay1s();
+        }
+
+        // tính khoảng cách vị trí
+        distanceBetweenLockAndStation = getDistance(
+          { lat: bicycleLocation.lat, long: bicycleLocation.long },
+          { lat: stationLocation.lat, long: stationLocation.long },
+        );
+        nRentTrace.distance_bicycle_station =
+          distanceBetweenLockAndStation === 0
+            ? 0
+            : distanceBetweenLockAndStation || null;
+        nRentTrace.lat_lock = latLockData;
+        nRentTrace.long_lock = longLockData;
+
+        if (lat && long) {
+          const userLocation = parseLatLngLocation(lat, long);
+          distanceBetweenUserAndBicycle = getDistance(
+            { lat: userLocation.lat, long: userLocation.long },
+            { lat: bicycleLocation.lat, long: bicycleLocation.long },
+          );
+          distanceBetweenUserAndStation = getDistance(
+            { lat: userLocation.lat, long: userLocation.long },
+            { lat: stationLocation.lat, long: stationLocation.long },
+          );
+
+          nRentTrace.distance =
+            distanceBetweenUserAndStation === 0
+              ? 0
+              : distanceBetweenUserAndStation || null;
+          nRentTrace.distance_user_bicycle =
+            distanceBetweenUserAndBicycle === 0
+              ? 0
+              : distanceBetweenUserAndBicycle || null;
+        }
+
+        if (!isContinue) {
+          const message: string = await this.i18n.t(
+            'rent.returnBicycleNotNearStation',
+            {
+              lang,
+              args: {
+                maxDistance: systemConfig.block_distance_bicycle_and_station,
+                stationName: stationEnd.name,
+                distanceBicycleAndStation: distanceBetweenLockAndStation,
+              },
+            },
+          );
+          nRentTrace.status = StatusRentTrace.FAIL;
+          nRentTrace.message = message;
+
+          throw new BadRequestException(message);
+        }
+      }
+
+      // tính toán tiền thuê xe, cập nhật thuê xe, users
+      const respCalculate = this.rentService.calculateJourney(rent, stationEnd);
+      const { overTimePrice, firstOT, totalMinutesGo, totalMinutesAllow } =
+        respCalculate;
+      const ticketUser: TicketUser = rent.ticket;
+      console.log('🚀️ ~ respCalculate', respCalculate);
+
+      const userPoint = getUser.points - overTimePrice;
+      const userDevice = getUser.devices;
+      const promises = [];
+
+      let logReport = false;
+      if (userPoint < 0) {
+        logReport = true;
+
+        nRentTrace.message = 'Nguời dùng nợ điểm';
+        nRentTrace.status = StatusRentTrace.IN_PROGESS;
+        await this.rentTraceRepository.save(nRentTrace);
+
+        logReport = true;
+
+        // send noti
+        if (userDevice.length) {
+          const title = `Thông báo chuyến đi`;
+          const content = `Bạn đã thuê xe quá giờ và bị nợ điểm, vui lòng nạp thêm điểm để có thể thực hiện thuê lần tiếp theo. Điểm đi quá giờ: ${overTimePrice}, điểm bạn đang nợ: ${userPoint}.`;
+
+          const payloadJson = JSON.stringify({});
+
+          promises.push(
+            getMessaging().sendEachForMulticast({
+              tokens: userDevice.map((i) => i.fcmToken),
+              notification: {
+                title: title,
+                body: content,
+              },
+              data: {
+                payload: payloadJson,
+              },
+              apns: {
+                payload: {
+                  aps: {
+                    badge: 1,
+                    sound: 'default',
+                  },
+                },
+              },
+            }),
+          );
+        }
+      }
+
+      const result = await this.rentRepository.manager
+        .transaction(async (transactionManager: EntityManager) => {
+          await this.ticketService.setEndTime(ticketUser, transactionManager);
+          await this.setLocked(bicycle, transactionManager);
+          await this.stationService.updateParking(
+            bicycle,
+            startStation,
+            stationEnd,
+            transactionManager,
+          );
+
+          // lock + atomic overTime deduction (was read-modify-write)
+          await this.walletService.lockWallet(transactionManager, user.id);
+          const afterWallet = await this.walletService.adjust(
+            transactionManager,
+            user.id,
+            {
+              points: -overTimePrice,
+            },
+          );
+
+          const bill = rent.bill.filter(
+            (b) => b.action === BillAction.PAY_RENT,
+          )[0];
+          const totalPoint = bill.ticket_price + overTimePrice;
+          await transactionManager.getRepository(Bill).update(
+            {
+              id: bill.id,
+            },
+            {
+              points: totalPoint, // tổng tiền
+              amount: overTimePrice, // số điểm đi quá giờ
+              debtPoint:
+                afterWallet.points < 0 ? Math.abs(afterWallet.points) : 0, // điểm user nợ
+            },
+          );
+
+          this.tripStateService.assertTripTransition(
+            RentStatus.PENDING_RETURN,
+            RentStatus.COMPLETED,
+          );
+          const returnTime = dayjs().toDate();
+          await transactionManager.getRepository(Rent).update(
+            {
+              id: rent.id,
+            },
+            {
+              stationEnd: stationEnd,
+              paymentStatus: PaymentStatus.PAID,
+              returnTime: returnTime,
+              points: totalPoint,
+              totalRentMinutes: totalMinutesGo,
+              status: RentStatus.COMPLETED,
+            },
+          );
+
+          nRentTrace.message = 'Trả xe thành công';
+          nRentTrace.status = StatusRentTrace.SUCCESS;
+
+          if (logReport) {
+            await transactionManager
+              .getRepository(Report)
+              .delete({ rentId: rent.id });
+
+            await this.reportService.handleCreate(
+              {
+                rentId: rent.id,
+                user: getUser,
+                overTime: firstOT,
+              },
+              transactionManager,
+            );
+          }
+
+          if (userDevice.length) {
+            const title = `Thông báo chuyến đi`;
+            const content = `Bạn đã trả xe thành công! Tổng điểm chuyến đi: ${totalPoint}, số điểm đi quá giờ: ${overTimePrice}. Điểm hiện tại của bạn: ${afterWallet.points}. Cảm ơn bạn đã sử dụng dịch vụ của chúng tôi.`;
+
+            const payloadJson = JSON.stringify({});
+
+            promises.push(
+              getMessaging().sendEachForMulticast({
+                tokens: userDevice.map((i) => i.fcmToken),
+                notification: {
+                  title: title,
+                  body: content,
+                },
+                data: {
+                  payload: payloadJson,
+                },
+                apns: {
+                  payload: {
+                    aps: {
+                      badge: 1,
+                      sound: 'default',
+                    },
+                  },
+                },
+              }),
+            );
+          }
+
+          return {
+            ...rent,
+            overTimePrice,
+            firstOT,
+            totalMinutesGo,
+            totalMinutesAllow,
+            status: RentStatus.COMPLETED,
+            bicycle: {
+              ...bicycle,
+              status: Status.LOCKED,
+            },
+            stationEnd,
+            returnTime: returnTime,
+          };
+        })
+        .catch(async (error) => {
+          nRentTrace.status = StatusRentTrace.FAIL;
+          nRentTrace.message = error?.message || null;
+          throw error;
+        });
+
+      if (promises.length) {
+        try {
+          await Promise.all(promises);
+        } catch (error) {
+          console.log('🛑️ ~ Errors sendNoti EndRent:::', error);
+        }
+      }
+
+      return result;
+    } catch (error) {
+      this.logger.error(error);
+      console.log('🛑️ ~ Errors [endRent]:::', error);
+      // Hoàn tác đúng claim của request này (PENDING_RETURN → TEMPORARY),
+      // không đè trạng thái mới hơn. Đây là self-undo của claim trên,
+      // không phải transition nghiệp vụ nên không đi qua state machine.
+      await this.rentRepository.update(
+        {
+          id: rent.id,
+          status: RentStatus.PENDING_RETURN,
+        },
+        {
+          status: RentStatus.TEMPORARY,
+        },
+      );
+
+      throw error;
+    } finally {
+      await this.rentTraceRepository.save(nRentTrace);
+    }
+  }
+
+  // TODO(next): manual-end moves to an admin controller — `adminUser` becomes
+  // a real Admin principal from @GetAdmin instead of a cast customer.
+  // (The param is not named `admin`: that identifier is the firebase-admin
+  // namespace in this file.)
+  async manualEndRent(
+    adminUser: Admin,
+    rentId: number,
+    payload: ManualEndRentDto,
+    lang: string,
+  ) {
+    const { stationEndId } = payload;
+
+    const existRent = await this.rentRepository
+      .createQueryBuilder('rent')
+      .leftJoinAndSelect('rent.user', 'user')
+      .leftJoinAndSelect('rent.bill', 'bill')
+      .leftJoinAndSelect('rent.bicycle', 'bicycle')
+      .leftJoinAndSelect('bicycle.locks', 'locks')
+      .leftJoinAndSelect('rent.ticket', 'ticketUser')
+      .leftJoinAndSelect('ticketUser.ticket', 'ticket')
+      .leftJoinAndSelect('rent.stationStart', 'stationStart')
+      .leftJoinAndSelect('user.devices', 'deivces')
+      .andWhere('rent.id = :rId', { rId: rentId })
+      .getOne();
+    if (!existRent) {
+      const message: string = await this.i18n.t('rent.notFound', {
+        lang,
+      });
+
+      throw new BadRequestException(message);
+    }
+
+    if (existRent.status === RentStatus.COMPLETED) {
+      throw new BadRequestException('Chuyến đi đã kết thúc.');
+    }
+    if (existRent.status === RentStatus.CANCELLED) {
+      throw new BadRequestException('Chuyến đi đã huỷ bỏ.');
+    }
+
+    const existStationEnd = await getRepository(Station).findOne({
+      where: { id: stationEndId },
+      relations: ['bicycles'],
+    });
+    if (!existStationEnd) {
+      const message: string = await this.i18n.t('station.notFound', {
+        lang,
+      });
+
+      throw new BadRequestException(message);
+    }
+
+    this.tripStateService.assertTripTransition(
+      existRent.status,
+      RentStatus.COMPLETED,
+    );
+
+    const respCalculate = this.rentService.calculateJourney(
+      existRent,
+      existStationEnd,
+    );
+    const { price, overTimePrice, firstOT, totalMinutesGo } = respCalculate;
+
+    const getUser = existRent.user;
+
+    const userDevice = getUser.devices;
+    const promises = [];
+
+    const result = await this.rentRepository.manager
+      .transaction(async (transactionManager: EntityManager) => {
+        // lock + atomic overTime deduction (was read-modify-write)
+        await this.walletService.lockWallet(transactionManager, getUser.id);
+        const afterWallet = await this.walletService.adjust(
+          transactionManager,
+          getUser.id,
+          {
+            points: -overTimePrice,
+          },
+        );
+
+        const bill = existRent.bill.filter(
+          (b) => b.action === BillAction.PAY_RENT,
+        )[0];
+        const totalPoint = bill.ticket_price + overTimePrice;
+        // update status rent
+        await transactionManager.getRepository(Rent).update(
+          {
+            id: rentId,
+          },
+          {
+            stationEndId: stationEndId,
+            returnTime: dayjs().toDate(),
+            totalRentMinutes: totalMinutesGo,
+            points: totalPoint,
+            status: RentStatus.COMPLETED,
+            updatedById: adminUser.id,
+          },
+        );
+
+        // update bill
+        await transactionManager.getRepository(Bill).update(
+          {
+            id: bill.id,
+          },
+          {
+            points: totalPoint,
+            amount: overTimePrice,
+            debtPoint:
+              afterWallet.points < 0 ? Math.abs(afterWallet.points) : 0,
+          },
+        );
+
+        // Ghi vết kết thúc chuyến đi bởi quản trị
+        const manualLock = existRent.bicycle?.locks?.[0];
+        const nRentTrace = new RentTrace();
+        nRentTrace.state = StateRentTrace.END_RENT;
+        nRentTrace.status = StatusRentTrace.SUCCESS;
+        nRentTrace.message = 'Kết thúc chuyến đi bởi quản trị';
+        nRentTrace.user_id = getUser.id;
+        nRentTrace.bicycle_id = existRent.bicycle?.id;
+        nRentTrace.rent_id = existRent.id;
+        nRentTrace.lock_id = manualLock?.id;
+        nRentTrace.IMEI = manualLock?.IMEI;
+        nRentTrace.start_time = dayjs().toDate();
+        await transactionManager.getRepository(RentTrace).save(nRentTrace);
+
+        if (afterWallet.points < 0) {
+          await transactionManager.getRepository(Report).delete({
+            rentId: existRent.id,
+          });
+
+          await this.reportService.handleCreate(
+            {
+              rentId: existRent.id,
+              user: getUser,
+              overTime: firstOT,
+            },
+            transactionManager,
+          );
+        }
+
+        // ticket user
+        const ticketUser = existRent.ticket;
+        await this.ticketService.setEndTime(ticketUser, transactionManager);
+
+        // bicycle
+        const bicycle = existRent.bicycle;
+        await this.setLocked(bicycle, transactionManager);
+
+        // station
+        const startStation = existRent.stationStart;
+        await this.stationService.updateParking(
+          bicycle,
+          startStation,
+          existStationEnd,
+          transactionManager,
+        );
+
+        if (userDevice.length) {
+          const title = `Thông báo chuyến đi`;
+          const content = `Bạn đã trả xe thành công! Tổng điểm chuyến đi: ${totalPoint}, số điểm đi quá giờ: ${overTimePrice}. Điểm hiện tại của bạn: ${afterWallet.points}. Cảm ơn bạn đã sử dụng dịch vụ của chúng tôi.`;
+
+          const payloadJson = JSON.stringify({});
+
+          promises.push(
+            getMessaging().sendEachForMulticast({
+              tokens: userDevice.map((i) => i.fcmToken),
+              notification: {
+                title: title,
+                body: content,
+              },
+              data: {
+                payload: payloadJson,
+              },
+              apns: {
+                payload: {
+                  aps: {
+                    badge: 1,
+                    sound: 'default',
+                  },
+                },
+              },
+            }),
+          );
+        }
+
+        return true;
+      })
+      .catch(async (err) => {
+        console.log('🛑️ ~ Errors ', err);
+        if (err?.status === HttpStatus.BAD_REQUEST) {
+          throw err;
+        } else {
+          const message: string = await this.i18n.t('rent.errorEndRent', {
+            lang,
+          });
+
+          throw new BadRequestException(message);
+        }
+      });
+
+    if (promises.length) {
+      await Promise.all(promises);
+    }
+
+    return result;
+  }
+
+  async unlockPendingRent(rentId: number, user: User, lang: string) {
+    try {
+      const rent = await this.rentRepository.findOne({
+        where: { id: rentId, userId: user.id },
+        relations: ['bicycle', 'bicycle.locks'],
+      });
+      if (!rent) {
+        const message: string = await this.i18n.t('rent.notFound', {
+          lang,
+        });
+        throw new BadRequestException(message);
+      }
+
+      if (rent.status === RentStatus.PENDING_RENT) {
+        const lock = rent.bicycle.locks[0];
+        // gọi mở khoá xe
+        await this.lockCommandService.unlock(lock.IMEI);
+
+        // max time: 15s
+        let isUnlockSuccess = false;
+        for (let i = 0; i < 15; i++) {
+          await promiseDelay1s();
+          const gLock = await getRepository(Lock).findOne({
+            where: { IMEI: lock.IMEI },
+          });
+          if (!gLock.isLocked) {
+            isUnlockSuccess = true;
+            break;
+          }
+        }
+
+        if (!isUnlockSuccess) {
+          const message: string = await this.i18n.t(
+            'rent.unlockPendingRent.fail',
+            {
+              lang,
+            },
+          );
+          throw new BadRequestException(message);
+        }
+
+        return true;
+      } else {
+        const message: string = await this.i18n.t('rent.unlockPendingRent', {
+          lang,
+        });
+        throw new BadRequestException(message);
+      }
+    } catch (error) {
+      if (error?.status === HttpStatus.BAD_REQUEST) {
+        throw error;
+      } else {
+        throw new BadRequestException(error);
+      }
+    }
+  }
+
+  async cancelPendingRent(rentId: number, user: User, lang: string) {
+    try {
+      const rent = await this.rentRepository.findOne({
+        where: { id: rentId, userId: user.id },
+        relations: [
+          'bicycle',
+          'bicycle.locks',
+          'ticket',
+          'ticket.ticket',
+          'user',
+        ],
+      });
+      if (!rent) {
+        const message: string = await this.i18n.t('rent.notFound', {
+          lang,
+        });
+        throw new BadRequestException(message);
+      }
+
+      if (rent.status === RentStatus.CANCELLED) {
+        throw new BadRequestException('Chuyến đi đã huỷ!');
+      }
+
+      if (rent.status === RentStatus.PENDING_RENT) {
+        const systemConfig = await getRepository(SystemConfig).findOne({
+          where: {},
+        });
+        const diffTime = dayjs().diff(dayjs(rent.startTime).toDate(), 'minute');
+        if (diffTime > systemConfig.minute_cancel_pending_rent) {
+          const message: string = await this.i18n.t(
+            'rent.cancelPendingRent.fail',
+            {
+              lang,
+            },
+          );
+          throw new BadRequestException(message);
+        } else {
+          const ticketUser = rent.ticket;
+          const amount = ticketUser.ticket.price;
+          const gUser = rent.user;
+          await this.rentRepository.manager.transaction(
+            async (transactionManager: EntityManager) => {
+              const nBill = new Bill();
+              nBill.amount = amount;
+              nBill.points = amount;
+              nBill.action = BillAction.CANCEL_PENDING_RENT;
+              nBill.userId = gUser.id;
+              nBill.rentId = rent.id;
+              nBill.transactionType = TransactionType.REVENUE;
+              nBill.ticket_price = amount;
+              await transactionManager.getRepository(Bill).save(nBill);
+
+              this.tripStateService.assertTripTransition(
+                rent.status,
+                RentStatus.CANCELLED,
+              );
+              await transactionManager
+                .getRepository(Rent)
+                .update({ id: rent.id }, { status: RentStatus.CANCELLED });
+
+              // Xe chưa rời trạm: hoàn tác claim PENDING_RENT → LOCKED
+              // (chỉ khi row vẫn đang ở trạng thái claim của chuyến này)
+              this.tripStateService.assertBicycleTransition(
+                Status.PENDING_RENT,
+                Status.LOCKED,
+              );
+              await transactionManager.getRepository(Bicycle).update(
+                {
+                  id: rent.bicycle.id,
+                  status: Status.PENDING_RENT,
+                },
+                { status: Status.LOCKED },
+              );
+
+              // lock + atomic refund credit (was read-modify-write)
+              await this.walletService.lockWallet(transactionManager, gUser.id);
+              await this.walletService.adjust(transactionManager, gUser.id, {
+                points: Number(amount),
+              });
+
+              // update ticket user
+              if (ticketUser.ticket.type === TicketType.DAY) {
+                ticketUser.status = TicketStatus.NOT_USED;
+                ticketUser.startTime = null;
+                ticketUser.endTime = null;
+                await transactionManager
+                  .getRepository(TicketUser)
+                  .save(ticketUser);
+              }
+
+              if (ticketUser.ticket.type === TicketType.BLOCK) {
+                ticketUser.status = TicketStatus.CANCELLED;
+                await transactionManager
+                  .getRepository(TicketUser)
+                  .save(ticketUser);
+              }
+            },
+          );
+
+          return true;
+        }
+      } else {
+        const message: string = await this.i18n.t('rent.cancelPendingRent', {
+          lang,
+        });
+        throw new BadRequestException(message);
+      }
+    } catch (error) {
+      if (error?.status === HttpStatus.BAD_REQUEST) {
+        throw error;
+      } else {
+        throw new BadRequestException(error);
+      }
+    }
+  }
+
+  // =======  QUEUE =======
+  async scheduleWarningEndRent(
+    userId: number,
+    sheduleTime: string,
+    rentId: number,
+  ) {
+    const jobName = `schedule_warning_end_rent-${userId}`;
+    const existedJob = this.jobRegisterService.existedJob(jobName);
+    if (existedJob) return;
+
+    const scheduleDatetime = dayjs(sheduleTime).toDate();
+
+    const getSecond = dayjs(scheduleDatetime).second();
+    const getMinute = dayjs(scheduleDatetime).minute();
+    const getHour = dayjs(scheduleDatetime).hour();
+    const cronTime = `${getSecond} ${getMinute} ${getHour} * * *`;
+    this.jobRegisterService.createScheduledJob(
+      jobName,
+      cronTime,
+      async () =>
+        await this.stopScheduleWarningEndRent(jobName, userId, rentId),
+    );
+
+    return;
+  }
+
+  async stopScheduleWarningEndRent(
+    jobName: string,
+    userId: number,
+    rentId: number,
+  ) {
+    const rent = await this.rentRepository.findOne({
+      where: { id: rentId },
+      relations: ['bicycle'],
+    });
+    if (
+      rent.status === RentStatus.COMPLETED ||
+      rent.status === RentStatus.CANCELLED ||
+      rent.status === RentStatus.REFUND
+    ) {
+      this.jobRegisterService.removeScheduledJob(jobName);
+      return;
+    }
+
+    const user = await getRepository(User).findOne({
+      where: { id: userId },
+      relations: ['devices'],
+    });
+    if (!user) return;
+
+    if (user.devices?.length) {
+      await this.notificationService.sendNotiToMultipleDevice({
+        token: user.devices.map((i) => i.fcmToken),
+        payloadData: {},
+        title: 'Cảnh báo chuyến đi',
+        body: `Cảnh báo chuyến đi xe: "${rent.bicycle.name}" sắp hết thời gian thuê vé, vui lòng kiểm tra lại thông tin chuyến đi. Nếu điểm không đủ, hãy nạp thêm điểm để tiếp tục sử dụng dịch vụ hoặc trả xe kịp thời để tránh nợ điểm. Xin cảm ơn!`,
+      });
+    }
+
+    this.jobRegisterService.removeScheduledJob(jobName);
+  }
+
+  /**
+   * Telemetry state machine (ex lock.service queueSyncStatusUserRent).
+   * Packets are at-least-once and may arrive late: every status write is
+   * checked against the state machine — an illegal transition (e.g. an
+   * unlock packet while the rent is PENDING_RETURN) is skipped with a
+   * warning instead of being applied.
+   */
+  async applyTelemetryPacket(
+    IMEI: string,
+    sendNoti?: boolean,
+    saveTracking?: boolean,
+  ) {
+    try {
+      // for new model
+      const lock = await getRepository(Lock).findOne({
+        where: { IMEI },
+        relations: ['bicycle'],
+      });
+      if (!lock?.bicycle) return;
+
+      const nRentTrace = new RentTrace();
+      nRentTrace.start_time = dayjs().toDate();
+      nRentTrace.IMEI = IMEI;
+
+      // check rent
+      const [bicycle, rent] = await Promise.all([
+        this.bicycleRepository.findOne({
+          where: { id: lock.bicycle.id },
+        }),
+        this.rentRepository.findOne({
+          where: {
+            bicycleId: lock.bicycle.id,
+            status: In([
+              RentStatus.ACTIVE,
+              RentStatus.TEMPORARY,
+              RentStatus.PENDING_RENT,
+              RentStatus.PENDING_RETURN,
+            ]),
+          },
+          relations: ['user', 'user.devices'],
+          order: { id: 'DESC' },
+        }),
+      ]);
+      if (bicycle) {
+        nRentTrace.bicycle_id = bicycle.id;
+        nRentTrace.lock_id = lock.id;
+        nRentTrace.lat_lock = lock.lat;
+        nRentTrace.long_lock = lock.long;
+        nRentTrace.status = StatusRentTrace.SUCCESS;
+
+        // xe chua thue
+        if (
+          bicycle.status === Status.LOCKED ||
+          bicycle.status === Status.UNLOCKED
+        ) {
+          const nextBicycleStatus = lock.isLocked
+            ? Status.LOCKED
+            : Status.UNLOCKED;
+          if (
+            this.tripStateService.canBicycleTransition(
+              bicycle.status,
+              nextBicycleStatus,
+            )
+          ) {
+            await this.bicycleRepository.update(
+              { id: bicycle.id },
+              {
+                status: nextBicycleStatus,
+              },
+            );
+
+            if (sendNoti) {
+              nRentTrace.state = StateRentTrace.PACKAGE_LOCK;
+              if (!lock.isLocked) {
+                // gui mail canh bao
+                nRentTrace.message = 'Khoá xe đã mở, chưa có người thuê';
+              } else {
+                nRentTrace.message = 'Khoá xe đã đóng, chưa có người thuê';
+              }
+              await this.rentTraceRepository.save(nRentTrace);
+            }
+          } else {
+            this.logger.warn(
+              `[telemetry] skip bicycle ${bicycle.status} → ${nextBicycleStatus} (IMEI: ${IMEI})`,
+            );
+          }
+        } else {
+          // xe dang duoc thue
+          const nextBicycleStatus = lock.isLocked
+            ? Status.TEMPORARY
+            : Status.RENTAL;
+          if (
+            this.tripStateService.canBicycleTransition(
+              bicycle.status,
+              nextBicycleStatus,
+            )
+          ) {
+            await this.bicycleRepository.update(
+              { id: bicycle.id },
+              {
+                status: nextBicycleStatus,
+              },
+            );
+          } else {
+            this.logger.warn(
+              `[telemetry] skip bicycle ${bicycle.status} → ${nextBicycleStatus} (IMEI: ${IMEI})`,
+            );
+          }
+        }
+      }
+
+      // Xe đang thuê
+      if (rent) {
+        const userDevice = rent.user.devices;
+
+        if (saveTracking) {
+          const tracking = new Tracking();
+          tracking.lat = lock.lat;
+          tracking.long = lock.long;
+          tracking.rent = rent;
+          await this.trackingRepository.save(tracking);
+        }
+
+        // Mở khoá thành công
+        if (!rent.unlocked_at && !lock.isLocked) {
+          if (
+            this.tripStateService.canTripTransition(
+              rent.status,
+              RentStatus.ACTIVE,
+            )
+          ) {
+            // Cập nhật mở khoá thuê
+            await this.rentRepository.update(
+              {
+                id: rent.id,
+              },
+              {
+                status: RentStatus.ACTIVE,
+                unlock_success: true,
+                unlocked_at: lock.lastUnlockTime,
+              },
+            );
+
+            // send noti: mo khoa thanh cong
+            if (userDevice.length) {
+              const title = `Thông báo trạng thái khóa xe`;
+              const content = `Khóa xe: ${bicycle.name} đã mở. Bạn có thể hủy chuyến đi trong vòng 3 phút nếu khóa xe chưa mở.`;
+
+              await this.notificationService.sendNoticeToUser({
+                content,
+                title,
+                tokens: userDevice.map((i) => i.fcmToken),
+                user: rent.user,
+              });
+            }
+
+            nRentTrace.state = StateRentTrace.START_RENT;
+            nRentTrace.message = 'Mở khoá thuê xe thành công + gửi thông báo';
+            nRentTrace.rent_id = rent.id;
+            nRentTrace.user_id = rent.user.id;
+            nRentTrace.is_unlocked = true;
+            await this.rentTraceRepository.save(nRentTrace);
+
+            return;
+          }
+          this.logger.warn(
+            `[telemetry] skip rent ${rent.status} → ACTIVE first-unlock (rentId: ${rent.id}, IMEI: ${IMEI})`,
+          );
+        }
+
+        // Khoá mở (xe khoá tạm)
+        if (!lock.isLocked) {
+          if (
+            this.tripStateService.canTripTransition(
+              rent.status,
+              RentStatus.ACTIVE,
+            )
+          ) {
+            await this.rentRepository.update(
+              {
+                id: rent.id,
+              },
+              {
+                status: RentStatus.ACTIVE,
+              },
+            );
+
+            if (sendNoti) {
+              const title = `Thông báo trạng thái khóa xe`;
+              const content = `Khóa xe: ${bicycle.name} đã mở. Nếu khóa không mở, vui lòng báo cáo cho bộ phận hỗ trợ xe.`;
+
+              await this.notificationService.sendNoticeToUser({
+                content,
+                title,
+                tokens: userDevice.map((i) => i.fcmToken),
+                user: rent.user,
+              });
+
+              nRentTrace.state = StateRentTrace.UNLOCK_TEMP;
+              nRentTrace.message = 'Mở khoá tạm thành công + gửi thông báo';
+              nRentTrace.rent_id = rent.id;
+              nRentTrace.user_id = rent.user.id;
+              nRentTrace.is_unlocked = true;
+
+              await this.rentTraceRepository.save(nRentTrace);
+            }
+
+            return;
+          }
+          this.logger.warn(
+            `[telemetry] skip rent ${rent.status} → ACTIVE (rentId: ${rent.id}, IMEI: ${IMEI})`,
+          );
+        }
+
+        // Khoá đóng
+        if (lock.isLocked) {
+          if (
+            this.tripStateService.canTripTransition(
+              rent.status,
+              RentStatus.TEMPORARY,
+            )
+          ) {
+            await this.rentRepository.update(
+              {
+                id: rent.id,
+              },
+              {
+                status: RentStatus.TEMPORARY,
+              },
+            );
+
+            if (sendNoti) {
+              const title = `Thông báo trạng thái khóa xe`;
+              const content = `Khóa xe: ${bicycle.name} đã đóng. Vui lòng kiểm tra khóa, nếu khóa chưa đóng bạn có thể báo cáo cho bộ phận hỗ trợ xe.`;
+
+              await this.notificationService.sendNoticeToUser({
+                content,
+                title,
+                tokens: userDevice.map((i) => i.fcmToken),
+                user: rent.user,
+              });
+
+              nRentTrace.state = StateRentTrace.TEMPORARY;
+              nRentTrace.message = 'Đóng khoá tạm thành công + gửi thông báo';
+              nRentTrace.rent_id = rent.id;
+              nRentTrace.user_id = rent.user.id;
+
+              await this.rentTraceRepository.save(nRentTrace);
+            }
+
+            return;
+          }
+          this.logger.warn(
+            `[telemetry] skip rent ${rent.status} → TEMPORARY (rentId: ${rent.id}, IMEI: ${IMEI})`,
+          );
+        }
+      }
+
+      return;
+    } catch (error) {
+      console.log('🛑️ ~ Errors [applyTelemetryPacket]', error);
+    }
+  }
+}

@@ -1,8 +1,5 @@
-import { UserAuth } from '@common/decorators/user-auth.decorator';
-import { GetAuthUser } from '@common/decorators/current-principal.decorator';
 import Bicycle from '@modules/bicycle/entities/bicycle.entity';
-import User from '@modules/user/entities/user.entity';
-import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
+import { Controller, Get, Param, Query } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { List } from '@common/utils/list-response';
 import {
@@ -10,14 +7,16 @@ import {
   PaginatedEnvelopeDto,
 } from '@common/utils/swagger-envelope.dto';
 import { I18n, I18nContext } from 'nestjs-i18n';
-import Rent from '@modules/rent/entities/rent.entity';
 import { BicycleService } from './bicycle.service';
 import { DetailBicycleDto } from './dto/detail-bicycle.dto';
 import { FindByNameDto } from './dto/find-by-name.dto';
 import { ListBicycleDto } from './dto/list-bicycle.dto';
-import { TemporaryUnlockBicycleDto } from './dto/tempo-unlock-bicycle.dto';
-import { UnlockBicycleDto } from './dto/unlock-bicycle.dto';
 
+/**
+ * Fleet CRUD. The trip routes that used to live here (unlock,
+ * temporaryUnlock, scan/:code) moved to rent/trip.controller — same
+ * /bicycle wire paths, now owned by the rent module.
+ */
 @ApiTags('bicycle')
 @Controller('bicycle')
 export class BicycleController {
@@ -45,47 +44,5 @@ export class BicycleController {
     @I18n() i18n: I18nContext,
   ): Promise<Bicycle> {
     return this.bicycleService.findOne(+id, i18n.lang, detailBicycleDto);
-  }
-
-  @ApiOperation({ summary: 'Find a bicycle by QR code' })
-  @Get('scan/:code')
-  @UserAuth()
-  findByCode(
-    @Param('code') code: string,
-    @GetAuthUser() user: User,
-    @I18n() i18n: I18nContext,
-  ): Promise<Bicycle> {
-    return this.bicycleService.findByCode(user, code, i18n.lang);
-  }
-
-  @UserAuth()
-  @ApiOperation({
-    summary: 'Thực hiện mở khóa và bắt đầu thuê xe',
-  })
-  @ApiOkResponse({ type: EnvelopeOfDto(Rent) })
-  @Post('unlock')
-  unlock(
-    @Body() unlockBicycleDto: UnlockBicycleDto,
-    @GetAuthUser() user: User,
-    @I18n() i18n: I18nContext,
-  ) {
-    return this.bicycleService.unlock(unlockBicycleDto, user, i18n.lang);
-  }
-
-  @UserAuth()
-  @ApiOperation({
-    summary: 'Temporary unlock bicycle',
-  })
-  @Post('temporaryUnlock')
-  temporaryUnlock(
-    @Body() temporaryUnlockBicycleDto: TemporaryUnlockBicycleDto,
-    @GetAuthUser() user: User,
-    @I18n() i18n: I18nContext,
-  ) {
-    return this.bicycleService.temporaryUnlock(
-      temporaryUnlockBicycleDto,
-      user,
-      i18n.lang,
-    );
   }
 }

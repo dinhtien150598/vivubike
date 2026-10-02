@@ -21,11 +21,15 @@ import { ManualEndRentDto } from './dto/manual-end-rent.dto';
 import { ListTrackingUserDto } from './dto/list-tracking-user.dto';
 import { RefundRentDto } from './dto/refund-rent.dto';
 import { ListRentTraceHistoryDto } from './dto/list-renttrace-history.dto';
+import { TripService } from './trip.service';
 
 @ApiTags('admin/rents')
 @Controller('admin/rents')
 export class RentAdminController {
-  constructor(private readonly rentService: RentService) {}
+  constructor(
+    private readonly rentService: RentService,
+    private readonly tripService: TripService,
+  ) {}
 
   @AdminAuth(RentApis.VIEW_RENT)
   @ApiOperation({
@@ -79,7 +83,7 @@ export class RentAdminController {
     @Body() payload: ManualEndRentDto,
     @I18n() i18n: I18nContext,
   ) {
-    return this.rentService.manualEndRent(admin, +rentId, payload, i18n.lang);
+    return this.tripService.manualEndRent(admin, +rentId, payload, i18n.lang);
   }
 
   @AdminAuth(RentApis.EDIT_RENT)

@@ -4,13 +4,6 @@ import { Status } from '@modules/bicycle/bicycle.constants';
 import Bicycle from '@modules/bicycle/entities/bicycle.entity';
 import { FileService } from '@modules/file/file.service';
 import { SupabaseStorage } from '@shared/supabase/supabase-storage';
-import Rent from '@modules/rent/entities/rent.entity';
-import {
-  RentStatus,
-  StateRentTrace,
-  StatusRentTrace,
-} from '@modules/rent/rent.constant';
-import Tracking from '@modules/tracking/entities/tracking.entity';
 import { HttpService } from '@nestjs/axios';
 import {
   BadRequestException,
@@ -37,13 +30,12 @@ import * as fs from 'fs';
 import { toLower, trim } from 'lodash';
 import { I18nService } from 'nestjs-i18n';
 import * as QRCode from 'qrcode';
-import { Brackets, In, Not, Repository, SelectQueryBuilder } from 'typeorm';
+import { Brackets, Not, Repository, SelectQueryBuilder } from 'typeorm';
 import { SYSTEM_CONFIG } from '@common/constants/system-config.constant';
 import { LockCommandService } from '@shared/lock-command/lock-command.service';
 import SIM from '@modules/admin/sim/entities/sim.entity';
 import { JobRegisterService } from '../job-register/job-register.service';
 import { Log } from '../logs/entities/log.entity';
-import { NotificationService } from '../notification/notification.service';
 import Station from '../station/entities/station.entity';
 import { SystemConfigService } from '../system-config/system-config.service';
 import { CreateLockMessageDto } from './dto/create-lock-message.dto';
@@ -58,8 +50,6 @@ import Lock from './entities/lock.entity';
 import { ProtocolLock } from './lock.constant';
 import { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
 import { ListAllPackageLockDto } from './dto/list-all-package-lock.dto';
-import { RentTrace } from '../rent/entities/rent-trace.entity';
-import User from '../user/entities/user.entity';
 
 const { LOCK_QR_URL, UPLOAD_FOLDER } = process.env;
 
@@ -70,8 +60,9 @@ export class LockService implements OnModuleInit {
   constructor(
     @InjectRepository(Lock)
     private lockRepository: Repository<Lock>,
+    @InjectRepository(Bicycle)
+    private bicycleRepository: Repository<Bicycle>,
     private readonly i18n: I18nService,
-    private readonly notificationService: NotificationService,
     private readonly httpService: HttpService,
     private readonly lockCommandService: LockCommandService,
     private readonly jobRegisterService: JobRegisterService,
@@ -289,7 +280,7 @@ export class LockService implements OnModuleInit {
     nLock.isActive = isActive;
 
     if (bicycleId) {
-      const bicycle: Bicycle = await getRepository(Bicycle).findOne({
+      const bicycle: Bicycle = await this.bicycleRepository.findOne({
         where: { id: bicycleId },
       });
       nLock.bicycle = bicycle;
@@ -545,7 +536,7 @@ export class LockService implements OnModuleInit {
     }
     try {
       if (bicycleId) {
-        const bicycle: Bicycle = await getRepository(Bicycle).findOne({
+        const bicycle: Bicycle = await this.bicycleRepository.findOne({
           where: { id: bicycleId },
           relations: ['locks'],
         });
@@ -562,7 +553,7 @@ export class LockService implements OnModuleInit {
           throw new BadRequestException(message);
         }
         bicycle.locks = [lock];
-        await getRepository(Bicycle).save(bicycle);
+        await this.bicycleRepository.save(bicycle);
 
         lock.bicycle = bicycle;
       }
@@ -1150,67 +1141,6 @@ export class LockService implements OnModuleInit {
     this.jobRegisterService.removeScheduledJob(jobName);
   }
 
-  async scheduleWarningEndRent(
-    userId: number,
-    sheduleTime: string,
-    rentId: number,
-  ) {
-    const jobName = `schedule_warning_end_rent-${userId}`;
-    const existedJob = this.jobRegisterService.existedJob(jobName);
-    if (existedJob) return;
-
-    const scheduleDatetime = dayjs(sheduleTime).toDate();
-
-    const getSecond = dayjs(scheduleDatetime).second();
-    const getMinute = dayjs(scheduleDatetime).minute();
-    const getHour = dayjs(scheduleDatetime).hour();
-    const cronTime = `${getSecond} ${getMinute} ${getHour} * * *`;
-    this.jobRegisterService.createScheduledJob(
-      jobName,
-      cronTime,
-      async () =>
-        await this.stopScheduleWarningEndRent(jobName, userId, rentId),
-    );
-
-    return;
-  }
-
-  async stopScheduleWarningEndRent(
-    jobName: string,
-    userId: number,
-    rentId: number,
-  ) {
-    const rent = await getRepository(Rent).findOne({
-      where: { id: rentId },
-      relations: ['bicycle'],
-    });
-    if (
-      rent.status === RentStatus.COMPLETED ||
-      rent.status === RentStatus.CANCELLED ||
-      rent.status === RentStatus.REFUND
-    ) {
-      this.jobRegisterService.removeScheduledJob(jobName);
-      return;
-    }
-
-    const user = await getRepository(User).findOne({
-      where: { id: userId },
-      relations: ['devices'],
-    });
-    if (!user) return;
-
-    if (user.devices?.length) {
-      await this.notificationService.sendNotiToMultipleDevice({
-        token: user.devices.map((i) => i.fcmToken),
-        payloadData: {},
-        title: 'Cảnh báo chuyến đi',
-        body: `Cảnh báo chuyến đi xe: "${rent.bicycle.name}" sắp hết thời gian thuê vé, vui lòng kiểm tra lại thông tin chuyến đi. Nếu điểm không đủ, hãy nạp thêm điểm để tiếp tục sử dụng dịch vụ hoặc trả xe kịp thời để tránh nợ điểm. Xin cảm ơn!`,
-      });
-    }
-
-    this.jobRegisterService.removeScheduledJob(jobName);
-  }
-
   async listAllPackageLock(IMEI: string, query: ListAllPackageLockDto) {
     const { protocol } = query;
     const { page, limit, skip } = pageParams(query);
@@ -1225,206 +1155,6 @@ export class LockService implements OnModuleInit {
     });
 
     return toList([listPackage, total], page, limit);
-  }
-
-  // =======  QUEUE =======
-  async queueSyncStatusUserRent(
-    IMEI: string,
-    sendNoti?: boolean,
-    saveTracking?: boolean,
-  ) {
-    try {
-      // for new model
-      const lock = await this.lockRepository.findOne({
-        where: { IMEI },
-        relations: ['bicycle'],
-      });
-      if (!lock.bicycle) return;
-
-      const nRentTrace = new RentTrace();
-      nRentTrace.start_time = dayjs().toDate();
-      nRentTrace.IMEI = IMEI;
-
-      // check rent
-      const [bicycle, rent] = await Promise.all([
-        getRepository(Bicycle).findOne({
-          where: { id: lock.bicycle.id },
-        }),
-        getRepository(Rent).findOne({
-          where: {
-            bicycleId: lock.bicycle.id,
-            status: In([
-              RentStatus.ACTIVE,
-              RentStatus.TEMPORARY,
-              RentStatus.PENDING_RENT,
-              RentStatus.PENDING_RETURN,
-            ]),
-          },
-          relations: ['user', 'user.devices'],
-          order: { id: 'DESC' },
-        }),
-      ]);
-      if (bicycle) {
-        nRentTrace.bicycle_id = bicycle.id;
-        nRentTrace.lock_id = lock.id;
-        nRentTrace.lat_lock = lock.lat;
-        nRentTrace.long_lock = lock.long;
-        nRentTrace.status = StatusRentTrace.SUCCESS;
-
-        // xe chua thue
-        if (
-          bicycle.status === Status.LOCKED ||
-          bicycle.status === Status.UNLOCKED
-        ) {
-          await getRepository(Bicycle).update(
-            { id: bicycle.id },
-            {
-              status: lock.isLocked ? Status.LOCKED : Status.UNLOCKED,
-            },
-          );
-
-          if (sendNoti) {
-            nRentTrace.state = StateRentTrace.PACKAGE_LOCK;
-            if (!lock.isLocked) {
-              // gui mail canh bao
-              nRentTrace.message = 'Khoá xe đã mở, chưa có người thuê';
-            } else {
-              nRentTrace.message = 'Khoá xe đã đóng, chưa có người thuê';
-            }
-            await getRepository(RentTrace).save(nRentTrace);
-          }
-        } else {
-          // xe dang duoc thue
-          await getRepository(Bicycle).update(
-            { id: bicycle.id },
-            {
-              status: lock.isLocked ? Status.TEMPORARY : Status.RENTAL,
-            },
-          );
-        }
-      }
-
-      // Xe đang thuê
-      if (rent) {
-        const userDevice = rent.user.devices;
-
-        if (saveTracking) {
-          const tracking = new Tracking();
-          tracking.lat = lock.lat;
-          tracking.long = lock.long;
-          tracking.rent = rent;
-          await getRepository(Tracking).save(tracking);
-        }
-
-        // Mở khoá thành công
-        if (!rent.unlocked_at && !lock.isLocked) {
-          // Cập nhật mở khoá thuê
-          await getRepository(Rent).update(
-            {
-              id: rent.id,
-            },
-            {
-              status: RentStatus.ACTIVE,
-              unlock_success: true,
-              unlocked_at: lock.lastUnlockTime,
-            },
-          );
-
-          // send noti: mo khoa thanh cong
-          if (userDevice.length) {
-            const title = `Thông báo trạng thái khóa xe`;
-            const content = `Khóa xe: ${bicycle.name} đã mở. Bạn có thể hủy chuyến đi trong vòng 3 phút nếu khóa xe chưa mở.`;
-
-            await this.notificationService.sendNoticeToUser({
-              content,
-              title,
-              tokens: userDevice.map((i) => i.fcmToken),
-              user: rent.user,
-            });
-          }
-
-          nRentTrace.state = StateRentTrace.START_RENT;
-          nRentTrace.message = 'Mở khoá thuê xe thành công + gửi thông báo';
-          nRentTrace.rent_id = rent.id;
-          nRentTrace.user_id = rent.user.id;
-          nRentTrace.is_unlocked = true;
-          await getRepository(RentTrace).save(nRentTrace);
-
-          return;
-        }
-
-        // Khoá mở (xe khoá tạm)
-        if (!lock.isLocked) {
-          await getRepository(Rent).update(
-            {
-              id: rent.id,
-            },
-            {
-              status: RentStatus.ACTIVE,
-            },
-          );
-
-          if (sendNoti) {
-            const title = `Thông báo trạng thái khóa xe`;
-            const content = `Khóa xe: ${bicycle.name} đã mở. Nếu khóa không mở, vui lòng báo cáo cho bộ phận hỗ trợ xe.`;
-
-            await this.notificationService.sendNoticeToUser({
-              content,
-              title,
-              tokens: userDevice.map((i) => i.fcmToken),
-              user: rent.user,
-            });
-
-            nRentTrace.state = StateRentTrace.UNLOCK_TEMP;
-            nRentTrace.message = 'Mở khoá tạm thành công + gửi thông báo';
-            nRentTrace.rent_id = rent.id;
-            nRentTrace.user_id = rent.user.id;
-            nRentTrace.is_unlocked = true;
-
-            await getRepository(RentTrace).save(nRentTrace);
-          }
-
-          return;
-        }
-
-        // Khoá đóng
-        if (lock.isLocked) {
-          await getRepository(Rent).update(
-            {
-              id: rent.id,
-            },
-            {
-              status: RentStatus.TEMPORARY,
-            },
-          );
-
-          if (sendNoti) {
-            const title = `Thông báo trạng thái khóa xe`;
-            const content = `Khóa xe: ${bicycle.name} đã đóng. Vui lòng kiểm tra khóa, nếu khóa chưa đóng bạn có thể báo cáo cho bộ phận hỗ trợ xe.`;
-
-            await this.notificationService.sendNoticeToUser({
-              content,
-              title,
-              tokens: userDevice.map((i) => i.fcmToken),
-              user: rent.user,
-            });
-
-            nRentTrace.state = StateRentTrace.TEMPORARY;
-            nRentTrace.message = 'Đóng khoá tạm thành công + gửi thông báo';
-            nRentTrace.rent_id = rent.id;
-            nRentTrace.user_id = rent.user.id;
-
-            await getRepository(RentTrace).save(nRentTrace);
-          }
-
-          return;
-        }
-      }
-
-      return;
-    } catch (error) {
-      console.log('🛑️ ~ Errors [queueSyncStatusUserRent]', error);
-    }
   }
 
   async queueCheckLockOpenByRent(IMEI: string) {

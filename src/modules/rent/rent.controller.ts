@@ -11,11 +11,15 @@ import { MyTripDto } from './dto/my-trip.dto';
 import { RentingDto } from './dto/renting.dto';
 import Rent from './entities/rent.entity';
 import { RentService } from './rent.service';
+import { TripService } from './trip.service';
 
 @ApiTags('rent')
 @Controller('rent')
 export class RentController {
-  constructor(private readonly rentService: RentService) {}
+  constructor(
+    private readonly rentService: RentService,
+    private readonly tripService: TripService,
+  ) {}
 
   @UserAuth()
   @ApiOperation({ summary: 'List chuyến xe đang thuê của user' })
@@ -48,7 +52,7 @@ export class RentController {
     @GetAuthUser() user: User,
     @I18n() i18n: I18nContext,
   ) {
-    return this.rentService.endRent(endRentDto, user, i18n.lang);
+    return this.tripService.endRent(endRentDto, user, i18n.lang);
   }
 
   @UserAuth()
@@ -62,7 +66,7 @@ export class RentController {
     @GetAuthUser() user: User,
     @I18n() i18n: I18nContext,
   ) {
-    return this.rentService.unlockPendingRent(+rentId, user, i18n.lang);
+    return this.tripService.unlockPendingRent(+rentId, user, i18n.lang);
   }
 
   @UserAuth()
@@ -76,6 +80,6 @@ export class RentController {
     @GetAuthUser() user: User,
     @I18n() i18n: I18nContext,
   ) {
-    return this.rentService.cancelPendingRent(+rentId, user, i18n.lang);
+    return this.tripService.cancelPendingRent(+rentId, user, i18n.lang);
   }
 }

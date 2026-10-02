@@ -1,6 +1,7 @@
 import { AdminAuth } from '@common/decorators/admin-auth.decorator';
 import { BicycleApis } from '@common/constants/api.constant';
 import Bicycle from '@modules/bicycle/entities/bicycle.entity';
+import { RentService } from '@modules/rent/rent.service';
 import {
   Body,
   Controller,
@@ -21,7 +22,10 @@ import { UpdateBicycleDto } from './dto/update-bicycle.dto';
 @ApiTags('admin/bicycles')
 @Controller('admin/bicycles')
 export class BicycleAdminController {
-  constructor(private readonly bicycleService: BicycleService) {}
+  constructor(
+    private readonly bicycleService: BicycleService,
+    private readonly rentService: RentService,
+  ) {}
 
   @ApiOperation({
     summary: 'Create a bicycle, role ADMIN or role have permission ADD_BICYCLE',
@@ -66,6 +70,7 @@ export class BicycleAdminController {
     @Param('bicycleId') bicycleId: number,
     @Query() query: GetLogHistoryDto,
   ) {
-    return this.bicycleService.getLogHistory(+bicycleId, query);
+    // RentTrace history is owned by the rent module
+    return this.rentService.getLogHistoryForBicycle(+bicycleId, query);
   }
 }

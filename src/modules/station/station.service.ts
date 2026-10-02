@@ -1,5 +1,4 @@
 import { getRepository } from '@common/utils/legacy-repository';
-import { BicycleService } from '@modules/bicycle/bicycle.service';
 import Bicycle from '@modules/bicycle/entities/bicycle.entity';
 import { HttpService } from '@nestjs/axios';
 import {
@@ -60,8 +59,9 @@ export class StationService implements OnModuleInit {
   constructor(
     @InjectRepository(Station)
     private stationRepository: Repository<Station>,
+    @InjectRepository(Bicycle)
+    private bicycleRepository: Repository<Bicycle>,
     private readonly i18n: I18nService,
-    private readonly bicycleService: BicycleService,
     private readonly httpService: HttpService,
     private readonly systemConfigService: SystemConfigService,
     private readonly redisService: RedisService,
@@ -141,7 +141,9 @@ export class StationService implements OnModuleInit {
       const bicycles = await Promise.all(
         setBicycleIds.map(
           async (bicycleId: number) =>
-            await this.bicycleService.findByCondition({ id: bicycleId }),
+            await this.bicycleRepository.findOne({
+              where: { id: bicycleId },
+            }),
         ),
       );
 
@@ -680,7 +682,7 @@ export class StationService implements OnModuleInit {
       const setBicycleIds: number[] = [...new Set(bicyleIds)];
       const bicycles = await Promise.all(
         setBicycleIds.map((bicycleId: number) =>
-          this.bicycleService.findByCondition({ id: bicycleId }),
+          this.bicycleRepository.findOne({ where: { id: bicycleId } }),
         ),
       );
       const listCheck: Bicycle[] = [];
