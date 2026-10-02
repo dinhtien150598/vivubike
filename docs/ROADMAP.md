@@ -48,9 +48,9 @@
 
 | # | Task | Size | Ghi chú |
 |---|---|---|---|
-| 3.1 | Logger pino (request-id) + Prometheus metrics + healthchecks | M | Không quan sát được = không scale được |
+| 3.1 ✅ | Logger pino (request-id) + Prometheus metrics `/metrics` + healthchecks `/health` | M ✅ done | Không quan sát được = không scale được |
 | 3.2 | **Tách telemetry consumer thành worker process riêng** (HTTP API ≠ RMQ consumer) | M | Bước đầu tách hybrid process |
-| 3.3 | PgBouncer + connection pool tuning | S | |
+| 3.3 ✅ | PgBouncer sidecar + pool size qua `DB_POOL_SIZE` (fix: TypeORM pg dùng `extra.max`) | S ✅ done | |
 | 3.4 | **WebSocket trip state** (Socket.io + Redis adapter) thay FE polling | L | Dữ liệu Tracking đã có |
 | 3.5 | Batch telemetry writes + retention + partition bảng tracking/log theo tháng | M | Giảm write amplification |
 | 3.6 | Read replica cho statistic/report | M | |

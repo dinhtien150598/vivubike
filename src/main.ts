@@ -12,6 +12,9 @@ import { HttpExceptionFilter } from '@common/utils/http-exception.filter';
 import 'dotenv/config';
 import { cert, initializeApp } from 'firebase-admin/app';
 import { i18nValidationErrorFactory } from 'nestjs-i18n';
+// The pino-backed Nest logger — alias to keep the @nestjs/common Logger
+// (routed through it after useLogger below) usable in this file.
+import { Logger as PinoLogger } from 'nestjs-pino';
 import { AppModule } from './app.module';
 import { LoggerInterceptor } from '@common/interceptors/logger.interceptor';
 import { EnvelopeI18nValidationExceptionFilter } from '@common/utils/i18n-validation-exception.filter';
@@ -40,7 +43,17 @@ async function bootstrap(): Promise<void> {
   const app = await NestFactory.create<NestExpressApplication>(
     AppModule,
     new ExpressAdapter(),
+    {
+      // Buffer boot logs (InstanceLoader, routes resolved) and flush
+      // them through pino once useLogger swaps it in below — keeps
+      // stdout pure JSON from the first line.
+      bufferLogs: true,
+    },
   );
+  // Route every Nest Logger.log/warn/error call (the ~130 existing
+  // call sites included) through pino as JSON. The LoggerModule is
+  // configured in app.module.ts.
+  app.useLogger(app.get(PinoLogger));
   // Origins from env (comma-separated); '*' only if explicitly set.
   const corsOrigins = (process.env.CORS_ORIGIN || 'http://localhost')
     .split(',')

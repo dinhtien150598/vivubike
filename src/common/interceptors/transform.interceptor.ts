@@ -32,9 +32,11 @@ export class TransformInterceptor implements NestInterceptor {
       return next.handle();
     }
 
-    const skip = this.reflector.get<boolean>(
+    // getAllAndOverride over [handler, class]: @SkipEnvelope() works on
+    // either the method or the whole controller.
+    const skip = this.reflector.getAllAndOverride<boolean>(
       SKIP_ENVELOPE_METADATA,
-      context.getHandler(),
+      [context.getHandler(), context.getClass()],
     );
     if (skip) {
       return next.handle();

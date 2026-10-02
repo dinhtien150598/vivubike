@@ -33,10 +33,48 @@ services:
       - 4000:4000
     env_file:
       - .env
+    # Production override (Task 3.3): point the app at PgBouncer instead
+    # of postgres directly, i.e. in the production .env set
+    #   POSTGRES_HOST=pgbouncer
+    #   POSTGRES_PORT=5432
+    #   DB_POOL_SIZE=40
+    # Local dev keeps the direct postgres connection (host port 54322).
+    healthcheck:
+      # GET /health returns 200 when db+redis are up, 503 when degraded.
+      # PORT comes from .env via compose variable substitution.
+      test:
+        [
+          'CMD-SHELL',
+          'curl -fsS http://localhost:$${PORT:-4000}/health || exit 1',
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     logging:
       driver: 'json-file'
       options:
         max-size: '128mb'
+    networks:
+      - network-bridge
+
+  pgbouncer:
+    image: edoburu/pgbouncer:latest
+    container_name: pgbouncer-vivubike
+    restart: always
+    ports:
+      - '127.0.0.1:6432:5432'
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${POSTGRES_DB}
+      DB_USER: ${POSTGRES_USER}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: 500
+      DEFAULT_POOL_SIZE: 25
+    depends_on:
+      - postgres
     networks:
       - network-bridge
 

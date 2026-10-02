@@ -47,4 +47,9 @@ export class RedisService {
   async getTtlKey(key: string) {
     return await this.redisClient.ttl(key);
   }
+
+  // Round-trip liveness probe backing GET /health (app.controller).
+  async ping(): Promise<string> {
+    return this.redisClient.ping();
+  }
 }

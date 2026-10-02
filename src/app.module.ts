@@ -31,10 +31,12 @@ import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerModule } from '@nestjs/throttler';
+import { randomUUID } from 'node:crypto';
 import 'dotenv/config';
 import { HttpThrottlerGuard } from '@common/guards/http-throttler.guard';
 import { TransformInterceptor } from '@common/interceptors/transform.interceptor';
 import { AcceptLanguageResolver, I18nModule, QueryResolver } from 'nestjs-i18n';
+import { LoggerModule } from 'nestjs-pino';
 import * as path from 'path';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
@@ -46,6 +48,8 @@ import { DistrictModule } from './modules/district/district.module';
 import { LogsModule } from './modules/logs/logs.module';
 import { OrganizationModule } from './modules/organization/organization.module';
 import { LockCommandModule } from '@shared/lock-command/lock-command.module';
+import { MetricsInterceptor } from '@shared/metrics/metrics.interceptor';
+import { MetricsModule } from '@shared/metrics/metrics.module';
 import { QueueModule } from '@shared/queue/queue.module';
 import { RabbitmqModule } from '@shared/rabbitmq/rabbitmq.module';
 import { RedisModule } from '@shared/redis/redis.module';
@@ -55,6 +59,36 @@ import { StringeeModule } from '@shared/stringee/stringee.module';
 
 @Module({
   imports: [
+    // Structured JSON logging (pino). The Nest logger is swapped for
+    // it in main.ts (app.useLogger) so every existing Logger.log/warn/
+    // error call site emits JSON without changes. No pino transport:
+    // plain JSON on stdout — container-native, parsed by the log shipper.
+    LoggerModule.forRoot({
+      pinoHttp: {
+        level: process.env.LOG_LEVEL || 'info',
+        autoLogging: {
+          // /metrics is scraped every few seconds and /health probed
+          // every 30s — logging them would drown real traffic.
+          ignore: (req) =>
+            req.url?.startsWith('/health') || req.url?.startsWith('/metrics'),
+        },
+        // Request-id for correlation with FE/support: honor an incoming
+        // x-request-id (LB/CDN trace ids) or mint a UUID; always echo it
+        // back on the response.
+        genReqId: (req, res) => {
+          const incoming = req.headers['x-request-id'];
+          const header = Array.isArray(incoming) ? incoming[0] : incoming;
+          const id = header || randomUUID();
+          res.setHeader('x-request-id', id);
+          return id;
+        },
+        // Logger.log(msg, 'SomeContext') carries the context in the
+        // record already; the mixin re-attaches it when a record only
+        // has it via child bindings (PinoLogger.setContext).
+        mixin: (obj: Record<string, unknown>) =>
+          obj?.context !== undefined ? { context: obj.context } : {},
+      },
+    }),
     ConfigModule.forRoot({
       isGlobal: true,
       load: [configuration],
@@ -112,6 +146,7 @@ import { StringeeModule } from '@shared/stringee/stringee.module';
     RabbitmqModule,
     QueueModule,
     RedisModule,
+    MetricsModule,
     LockCommandModule,
     StringeeModule,
   ],
@@ -124,6 +159,10 @@ import { StringeeModule } from '@shared/stringee/stringee.module';
     // fields, so { data, meta } contains only serialized data.
     { provide: APP_INTERCEPTOR, useClass: TransformInterceptor },
     { provide: APP_INTERCEPTOR, useClass: ClassSerializerInterceptor },
+    // Last on purpose: it only measures handler time and must not
+    // change response behavior — innermost keeps the envelope and
+    // serialization untouched.
+    { provide: APP_INTERCEPTOR, useClass: MetricsInterceptor },
   ],
 })
 export class AppModule {}
