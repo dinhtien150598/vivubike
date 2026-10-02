@@ -48,6 +48,28 @@ export class UserController {
   }
 
   @UserAuth()
+  @ApiOperation({
+    summary:
+      'Số điểm nợ hiện tại — FE dùng cho banner "thanh toán nợ trước khi thuê"',
+  })
+  @ApiOkResponse({
+    schema: {
+      type: 'object',
+      properties: {
+        debt: { type: 'number', example: 0 },
+        canRent: { type: 'boolean' },
+      },
+    },
+  })
+  @Get('debt')
+  getDebt(@GetAuthUser() user: User) {
+    // Debt = phần balance âm (đi xe quá giờ không đủ điểm). debtPoints
+    // không được ghi trong luồng thuê nên không cộng vào đây.
+    const debt = Math.max(0, -Number(user.points) || 0);
+    return { debt, canRent: debt === 0 };
+  }
+
+  @UserAuth()
   @ApiOperation({ summary: 'Upload avatar profile, form data key: avatar' })
   @ApiConsumes('multipart/form-data')
   @ApiBody({

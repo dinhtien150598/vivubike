@@ -3,12 +3,13 @@ import { DataSource } from 'typeorm';
 import { WalletService, WalletSnapshot } from './wallet.service';
 
 /**
- * Roadmap 3.7 — locks computeTopUpSettlement EXACT value by value.
- * The debt-partial branch contains a KNOWN, DELIBERATELY KEPT quirk:
- * the wallet balance is additionally reduced by the residual debt
- * (double charge — flagged for product review). These tests document
- * the current money behavior; if the quirk is ever fixed, the values
- * here MUST be updated in the same commit.
+ * Locks computeTopUpSettlement under the PRODUCT-CONFIRMED debt rule
+ * (2026-10-02): "khi tiền nợ vẫn còn, sẽ luôn phải trả hết nợ trước —
+ * không cho kiểu cộng dồn tiền nợ".
+ *
+ *   debtPaid  = min(debtPoints, credit)  — credit tất toán nợ trước
+ *   leftover  = credit − debtPaid        — mới về balance
+ *   net (points − debt) luôn tăng đúng bằng credit, không mất mát.
  *
  * computeTopUpSettlement is pure — the injected DataSource is unused,
  * so we pass null.
@@ -23,31 +24,45 @@ const snap = (
 
 describe('WalletService.computeTopUpSettlement', () => {
   describe('debt-partial (credit < debt)', () => {
-    it('clears what it can, keeps residual debt, and applies the balance-reduction quirk', () => {
-      // 100 points, 50 debt, top up 30 → residual 50-30=20 charged
-      // against the balance too: 100-20=80 (NOT 130 — quirk).
+    it('credit pays the debt first — balance untouched, debt reduces by credit', () => {
+      // 100 points, 50 debt, top up 30 → debt 50→20, points giữ 100.
+      // Net tăng đúng +30 (100−50=50 → 100−20=80).
       const r = service.computeTopUpSettlement(snap(100, 50, 10), 30);
       expect(r).toEqual({
-        pointsDelta: -20,
+        pointsDelta: 0,
         debtDelta: -30,
         debtCleared: 30,
         remainingDebt: 20,
         kind: 'debt-partial',
-        after: { points: 80, debtPoints: 20, promotionPoints: 10 },
+        after: { points: 100, debtPoints: 20, promotionPoints: 10 },
       });
     });
 
-    it('zero credit against existing debt: full residual hits the balance', () => {
+    it('zero credit: nothing moves (no double-charge regression)', () => {
       const r = service.computeTopUpSettlement(snap(100, 50), 0);
       expect(r.kind).toBe('debt-partial');
       expect(r.debtCleared).toBe(0);
       expect(r.remainingDebt).toBe(50);
-      expect(r.after).toEqual({
-        points: 50,
-        debtPoints: 50,
-        promotionPoints: 0,
+      // Regression: the old quirk subtracted the full debt from the
+      // balance even with zero credit (100 → 50).
+      expect(r.after.points).toBe(100);
+      expect(r.pointsDelta).toBe(0);
+    });
+
+    it('overdraft balance with debt: credit eats debt then balance', () => {
+      // -10 points + 20 debt + 30 credit → debt paid 20, leftover 10
+      // → points -10+10 = 0, debt 0.
+      const r = service.computeTopUpSettlement(snap(-10, 20), 30);
+      expect(r).toEqual({
+        pointsDelta: 10,
+        debtDelta: -20,
+        debtCleared: 20,
+        remainingDebt: 0,
+        // debt fully settled → debt-full (not partial), even though the
+        // credit also had to lift a negative balance.
+        kind: 'debt-full',
+        after: { points: 0, debtPoints: 0, promotionPoints: 0 },
       });
-      expect(r.pointsDelta).toBe(-50);
     });
   });
 
@@ -115,10 +130,12 @@ describe('WalletService.computeTopUpSettlement', () => {
       });
     });
 
-    it('negative credit passes straight through (no guard in current code — locked as-is)', () => {
+    it('negative credit is clamped to zero (safety guard, locked)', () => {
+      // A negative credit would mint points — callers validate amounts
+      // upstream; the settlement clamps instead of trusting them.
       const r = service.computeTopUpSettlement(snap(100), -10);
       expect(r.kind).toBe('top-up');
-      expect(r.after.points).toBe(90);
+      expect(r.after.points).toBe(100);
     });
   });
 

@@ -44,7 +44,7 @@
 
 ---
 
-## Phase 3 — Quan sát & nền tảng scale 📈 ✅ HOÀN TẤT (2026-10-02) — còn 3.8 review product
+## Phase 3 — Quan sát & nền tảng scale 📈 ✅ HOÀN TẤT (2026-10-02)
 
 | # | Task | Size | Ghi chú |
 |---|---|---|---|
@@ -55,7 +55,7 @@
 | 3.5 | Batch telemetry writes + retention + partition bảng tracking/log theo tháng | M | Giảm write amplification. Code xong: write-behind 2s cho UPDATE lock (last-write-wins/IMEI) + throttle emit `sync_status_user_rent` 30s/IMEI (LOCK/UNLOCK luôn emit); cron retention tracking 90 ngày (`TRACKING_RETENTION_DAYS`) batch 5000; index `idx_tracking_createdAt` + `idx_rent_status_startTime`. **Partition bảng tracking/log DEFER → 4.3** |
 | 3.6 | Read replica cho statistic/report | M | Code xong nền tảng config: `DATABASE_REPLICA_URLS` → TypeORM replication (master = `POSTGRES_*`, slaves round-robin — mặc định TypeORM; `extra.max` áp cho pool master lẫn slave); block `postgres-replica` (comment) trong docker-compose + doc `.env.sample` — streaming replication là việc DBA. ormconfig.ts (migration CLI) giữ luôn trỏ master vì DDL trên replica phá streaming. **Chuyển read statistic/report sang replica DEFER (cần DataSource thứ 2)** |
 | 3.7 | **CI pipeline + bộ test payment/trip** (mock telemetry đã có sẵn từ Round 4) | L | Nền tảng 0 test từ trước |
-| 3.8 | Review product: quirk debt-partial, DAY/BLOCK cùng giá | S | Chỉ quyết định, không code |
+| 3.8 ✅ | Review product — **ĐÃ CHỐT (2026-10-02)**: ① Rule nợ xác nhận bởi chủ project: "mọi lần nạp luôn tất toán hết nợ trước (credit + balance), không cộng dồn nợ" → settlement viết lại theo công thức thống nhất, unlock chặn nợ TRƯỚC mọi check IoT kèm đúng số tiền (`GET /user/debt` cho FE). ② DAY/BLOCK cùng giá: **chưa chốt** — deferred, cần quyết product (option: DAY = nhiều chuyến 50'/chuyến trong ngày) | S ✅ |
 
 ---
 

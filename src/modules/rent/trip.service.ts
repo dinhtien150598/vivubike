@@ -389,6 +389,26 @@ export class TripService {
       monthPass = true;
     }
 
+    // Gate nợ chạy TRƯỚC các check IoT: user còn nợ phải thanh toán
+    // đúng khoản nợ trước khi thuê (product rule 2026-10-02) — không
+    // tốn một lệnh ping khóa nào cho user không đủ điều kiện.
+    if (getUser.points < 0) {
+      const pointRecharge = MIN_POINTS_TO_PAYMENT + Math.abs(getUser.points);
+      const message: string = await this.i18n.t('rent.start.debtPoint', {
+        lang,
+        args: {
+          points: pointRecharge,
+          debt_point: Math.abs(getUser.points),
+          min_point_rent: MIN_POINTS_TO_PAYMENT,
+        },
+      });
+
+      // Task 2.2 — best-effort FCM; must not change the thrown 400
+      await this.sendLowBalanceNotice(getUser.id);
+
+      throw new BadRequestException(message);
+    }
+
     const systemConfig = await getRepository(SystemConfig).findOne({
       where: {},
     });
@@ -417,25 +437,7 @@ export class TripService {
     }
 
     const uPoint = getUser.points;
-    /**
-     * @WHAT :tam thoi bo check diem no
-     */
-    if (getUser.points < 0) {
-      const pointRecharge = MIN_POINTS_TO_PAYMENT + Math.abs(getUser.points);
-      const message: string = await this.i18n.t('rent.start.debtPoint', {
-        lang,
-        args: {
-          points: pointRecharge,
-          debt_point: Math.abs(getUser.points),
-          min_point_rent: MIN_POINTS_TO_PAYMENT,
-        },
-      });
-
-      // Task 2.2 — best-effort FCM; must not change the thrown 400
-      await this.sendLowBalanceNotice(getUser.id);
-
-      throw new BadRequestException(message);
-    } else {
+    {
       if (
         getUser.points < MIN_POINTS_TO_PAYMENT &&
         ticketType === TicketType.BLOCK

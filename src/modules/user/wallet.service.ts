@@ -83,80 +83,45 @@ export class WalletService {
   }
 
   /**
-   * THE single implementation of the top-up settlement math that was
-   * copy-pasted across every payment path. Pure computation — the
-   * caller persists via adjust() inside its transaction and uses the
-   * result for the debt/top-up notification texts.
+   * THE single implementation of the top-up settlement math. Pure
+   * computation — the caller persists via adjust() inside its
+   * transaction and uses the result for the notification texts.
    *
-   * Business rules (preserved from the original copies):
-   *  - an existing debtPoints balance is cleared FIRST,
-   *  - if the credit doesn't cover the debt, the remainder stays as
-   *    debt and the wallet balance is reduced by that remainder
-   *    (historical quirk — see note below),
-   *  - a negative (overdraft) balance without debtPoints is topped up,
-   *    notification-wise treated as partial debt payment.
+   * Debt rule (CONFIRMED by product, 2026-10-02): mọi lần nạp luôn
+   * TẤT TOÁN HẾT nợ trước — credit trừ nợ trước, phần nợ còn thiếu
+   * lấy tiếp từ balance (có thể âm); phần thừa mới là điểm đi tiếp.
+   * Không để nợ treo/cộng dồn khi user đã nạp tiền.
    *
-   * Known quirk KEPT as-is: in the debt-partial branch the original
-   * code reduces the balance again by the remaining debt
-   * (`userPoint = userPoint - debtPointAfterChange`), which double-
-   * charges the wallet. Changing it would alter money behavior —
-   * flagged for product review in a later round.
-   *
-   * FIX vs the original copies: residual debt is now PERSISTED as
-   * debtPoints instead of being silently zeroed.
+   *   debtPaid  = min(debtPoints, credit)
+   *   leftover  = credit − debtPaid   → cộng vào points
+   *   debt còn  = debtPoints − debtPaid (0 khi đã tất toán đủ)
    */
   computeTopUpSettlement(
     before: WalletSnapshot,
     credit: number,
   ): TopUpSettlement {
-    let after: WalletSnapshot = { ...before };
+    const debtPaid = Math.min(before.debtPoints, Math.max(credit, 0));
+    const leftover = Math.max(credit, 0) - debtPaid;
 
-    if (before.debtPoints > 0) {
-      const remainingDebt = before.debtPoints - credit;
-      if (remainingDebt > 0) {
-        // credit doesn't cover the debt
-        after = {
-          points: before.points - remainingDebt,
-          debtPoints: remainingDebt,
-          promotionPoints: before.promotionPoints,
-        };
-        return {
-          pointsDelta: after.points - before.points,
-          debtDelta: after.debtPoints - before.debtPoints,
-          debtCleared: credit,
-          remainingDebt,
-          kind: 'debt-partial',
-          after,
-        };
-      }
-      // credit covers (or exceeds) the whole debt
-      after = {
-        points: before.points + credit - before.debtPoints,
-        debtPoints: 0,
-        promotionPoints: before.promotionPoints,
-      };
-      return {
-        pointsDelta: after.points - before.points,
-        debtDelta: -before.debtPoints,
-        debtCleared: before.debtPoints,
-        remainingDebt: 0,
-        kind: 'debt-full',
-        after,
-      };
-    }
-
-    // no debtPoints — straight credit (overdraft balance flows in here)
-    after = {
-      points: before.points + credit,
-      debtPoints: 0,
+    const after: WalletSnapshot = {
+      points: before.points + leftover,
+      debtPoints: before.debtPoints - debtPaid,
       promotionPoints: before.promotionPoints,
     };
+
+    let kind: TopUpSettlement['kind'];
+    if (before.debtPoints > 0) {
+      kind = after.debtPoints > 0 ? 'debt-partial' : 'debt-full';
+    } else {
+      kind = before.points < 0 ? 'negative-partial' : 'top-up';
+    }
+
     return {
-      pointsDelta: credit,
-      debtDelta: 0,
-      debtCleared: 0,
-      remainingDebt: 0,
-      kind: before.points < 0 ? 'negative-partial' : 'top-up',
+      pointsDelta: after.points - before.points,
+      debtDelta: after.debtPoints - before.debtPoints,
+      debtCleared: debtPaid,
+      remainingDebt: after.debtPoints,
+      kind,
       after,
     };
   }
