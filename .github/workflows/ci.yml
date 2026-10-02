@@ -73,7 +73,10 @@ jobs:
       - name: Fail on schema drift (entities not covered by migrations)
         run: |
           rm -f src/migrations/*CICheck.ts
-          npm run migration:generate -- src/migrations/CICheck
+          # "No changes" exits 1 — that is the PASS case for a drift
+          # check (schema already matches entities). Drift = the file
+          # below was actually generated.
+          npm run migration:generate -- src/migrations/CICheck || true
           if ls src/migrations | grep -q CICheck; then
             echo "::error::Schema drift: entities differ from migrations. Generate and commit a migration (npm run migration:generate -- TenMigration)."
             cat src/migrations/*CICheck.ts
