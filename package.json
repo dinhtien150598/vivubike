@@ -1,7 +1,7 @@
 {
   "name": "vivubike",
   "version": "1.0.0",
-  "description": "ViVuBike — bike-sharing backend API (thuê xe đạp công cộng): NestJS 12 + PostgreSQL + Redis + RabbitMQ + Firebase",
+  "description": "ViVuBike \u2014 bike-sharing backend API (thu\u00ea xe \u0111\u1ea1p c\u00f4ng c\u1ed9ng): NestJS 12 + PostgreSQL + Redis + RabbitMQ + Firebase",
   "author": "",
   "private": true,
   "license": "UNLICENSED",
@@ -22,7 +22,8 @@
     "migration:revert": "npm run typeorm -- migration:revert",
     "migration:show": "npm run typeorm -- migration:show",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "prepare": "husky"
   },
   "dependencies": {
     "@nestjs/axios": "^4.0.1",
@@ -94,6 +95,8 @@
     "eslint": "^9.39.5",
     "eslint-config-prettier": "^9.1.2",
     "eslint-plugin-prettier": "^5.5.6",
+    "husky": "^9.1.7",
+    "lint-staged": "^15.5.2",
     "prettier": "^3.9.9",
     "rimraf": "^3.0.2",
     "source-map-support": "^0.5.20",
@@ -107,5 +110,11 @@
     "vitest": "^5.0.3",
     "webpack": "^5.72.1",
     "webpack-dev-server": "^4.9.0"
+  },
+  "lint-staged": {
+    "*.ts": [
+      "eslint --fix",
+      "prettier --write"
+    ]
   }
 }

@@ -23,6 +23,7 @@ import Organization from '../../organization/entities/organization.entity';
 import { PaymentStatus, RentStatus } from '../rent.constant';
 import { RentTrace } from './rent-trace.entity';
 
+@Index('idx_rent_status_startTime', ['status', 'startTime'])
 @Entity()
 class Rent {
   @PrimaryGeneratedColumn()

@@ -7,8 +7,10 @@ import {
   ManyToOne,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
+  Index,
 } from 'typeorm';
 
+@Index('idx_tracking_createdAt', ['createdAt'])
 @Entity()
 class Tracking {
   @PrimaryGeneratedColumn()
