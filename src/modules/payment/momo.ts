@@ -45,6 +45,20 @@ export interface CheckOrderParam {
   signature?: string;
 }
 
+/**
+ * Body for the MoMo v2 Refund API (POST /v2/gateway/api/refund).
+ * `transId` is the gateway transaction id of the ORIGINAL payment.
+ */
+export interface RefundParam {
+  requestId: string;
+  orderId: string;
+  amount: number;
+  transId: string;
+  description?: string;
+  lang?: string;
+  signature?: string;
+}
+
 export enum MomoPaymentResult {
   SUCCESS = 0,
   DENIED = 11,
@@ -154,6 +168,28 @@ export class MoMoPayment {
     };
   }
 
+  /**
+   * Builds the signed body for the MoMo v2 Refund API
+   * (POST /v2/gateway/api/refund). The raw signature joins
+   * accessKey/amount/description/orderId/partnerCode/requestId/transId
+   * alphabetically — unlike the create flow there is NO ipnUrl or
+   * redirectUrl.
+   */
+  generateRefundUrl(payload: RefundParam) {
+    const signature = this.generateSignatureRefund(payload);
+    const refundUrl = `${this.baseUrl}/v2/gateway/api/refund`;
+    const refundParam = {
+      partnerCode: this.partnerCode,
+      ...payload,
+      signature,
+    };
+
+    return {
+      refundUrl,
+      refundParam,
+    };
+  }
+
   generateSignature(payload: PaymentParam): string {
     const {
       partnerCode,
@@ -182,11 +218,24 @@ export class MoMoPayment {
   }
 
   /**
-   * Verifies an IPN body (POST /payment/momo/callback). The 13 fields
-   * must be joined alphabetically and compared constant-time. Also
-   * rejects bodies from a different partnerCode.
+   * Signs a refund request: alphabetical
+   * accessKey, amount, description, orderId, partnerCode, requestId,
+   * transId (MoMo v2 Refund API scheme).
    */
-  verifyIpnSignature(payload: Record<string, any>): boolean {
+  generateSignatureRefund(payload: RefundParam): string {
+    const { amount, description, orderId, requestId, transId } = payload;
+
+    const rawSignature = `accessKey=${this.accessKey}&amount=${amount}&description=${description ?? ''}&orderId=${orderId}&partnerCode=${this.partnerCode}&requestId=${requestId}&transId=${transId}`;
+
+    return hmacSha256Hex(this.secretKey, rawSignature);
+  }
+
+  /**
+   * Shared 13-field constant-time signature check — used for IPN
+   * bodies, query responses and refund responses alike. Also rejects
+   * bodies from a different partnerCode.
+   */
+  private verifyFieldsSignature(payload: Record<string, any>): boolean {
     if (payload?.partnerCode !== this.partnerCode) return false;
     if (typeof payload?.signature !== 'string') return false;
 
@@ -199,19 +248,28 @@ export class MoMoPayment {
   }
 
   /**
+   * Verifies an IPN body (POST /payment/momo/callback). The 13 fields
+   * must be joined alphabetically and compared constant-time. Also
+   * rejects bodies from a different partnerCode.
+   */
+  verifyIpnSignature(payload: Record<string, any>): boolean {
+    return this.verifyFieldsSignature(payload);
+  }
+
+  /**
    * Verifies a MoMo query-order response (syncOrderStatus flow) — the
    * gateway signs query results with the same 13-field scheme.
    */
   verifyQueryResponseSignature(response: Record<string, any>): boolean {
-    if (typeof response?.signature !== 'string') return false;
-    if (response?.partnerCode !== this.partnerCode) return false;
+    return this.verifyFieldsSignature(response);
+  }
 
-    const raw = IPN_SIGNATURE_FIELDS.map(
-      (field) => `${field}=${response[field] ?? ''}`,
-    ).join('&');
-    const expected = hmacSha256Hex(this.secretKey, raw);
-
-    return safeEqualHex(response.signature, expected);
+  /**
+   * Verifies a MoMo refund response (admin refund flow) — the gateway
+   * signs refund results with the same 13-field scheme as the IPN.
+   */
+  verifyRefundResponseSignature(response: Record<string, any>): boolean {
+    return this.verifyFieldsSignature(response);
   }
 
   getUrlRedirectToApp(payload: Record<string, any>) {

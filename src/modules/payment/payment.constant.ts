@@ -22,6 +22,7 @@ export enum PaymentStatus {
   FAIL = 'FAIL',
   PENDING = 'PENDING',
   CANCELLED = 'CANCELLED',
+  REFUNDED = 'REFUNDED',
 }
 
 export enum CountryCode {

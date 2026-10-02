@@ -1,4 +1,5 @@
 import { getRepository } from '@common/utils/legacy-repository';
+import Admin from '@modules/admin/entities/admin.entity';
 import Bill from '@modules/bill/entities/bill.entity';
 import File from '@modules/file/entities/file.entity';
 import { FileService } from '@modules/file/file.service';
@@ -11,6 +12,7 @@ import {
   HttpStatus,
   Injectable,
   Logger,
+  NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { List } from '@common/utils/list-response';
@@ -43,6 +45,7 @@ import {
 } from './dto/list-payment-method.dto';
 import { RespPostMomoPayment } from './dto/resp-post-momo-payment.dto';
 import { UpdatePaymentMethodDto } from './dto/update-payment-method.dto';
+import { AdminRefundPaymentDto } from './dto/admin-refund-payment.dto';
 import Payment from './entities/payment.entity';
 import PaymentMethod from './entities/paymentMethod.entity';
 import {
@@ -1263,6 +1266,251 @@ export class PaymentService {
     } catch (error) {
       throw error;
     }
+  }
+
+  /**
+   * Admin-initiated FULL refund of a SUCCESSFUL top-up, pushed back
+   * through the original gateway (MoMo / VTCPay family).
+   *
+   * Order of operations: the gateway money move happens FIRST — on a
+   * gateway refusal nothing local changes and the admin can retry.
+   * Only after the gateway confirms does one transaction claim the
+   * status row atomically from SUCCESSFULLY (so concurrent calls
+   * credit the wallet exactly once), create the REFUND bill (same
+   * shape as rent refundRent: positive amount/points credited back)
+   * and queue the FCM notification, flushed after commit.
+   */
+  async adminRefundPayment(
+    paymentId: number,
+    admin: Admin,
+    payload: AdminRefundPaymentDto,
+    lang: string,
+  ) {
+    const payment = await this.paymentRepository.findOne({
+      where: { id: paymentId },
+      relations: ['paymentMethod', 'bill', 'bill.user'],
+    });
+
+    if (!payment || !payment.bill) {
+      const message: string = await this.i18n.t('payment.notFound', { lang });
+      throw new NotFoundException(message);
+    }
+
+    const ALREADY_REFUNDED = 'Đã hoàn tiền trước đó.';
+    if (payment.status === PaymentStatus.REFUNDED) {
+      throw new BadRequestException(ALREADY_REFUNDED);
+    }
+    if (payment.status !== PaymentStatus.SUCCESSFULLY) {
+      throw new BadRequestException(
+        'Chỉ giao dịch thành công mới được hoàn tiền.',
+      );
+    }
+
+    // second idempotency belt: an existing REFUND bill for this payment
+    const existedRefundBill = await getRepository(Bill).findOne({
+      where: { payment_id: payment.id, action: BillAction.REFUND },
+    });
+    if (existedRefundBill) {
+      throw new BadRequestException(ALREADY_REFUNDED);
+    }
+
+    const bill = payment.bill;
+    const user = bill.user;
+    const amount = Number(bill.amount);
+    const paymentType = payment.paymentMethod?.paymentType;
+    const description =
+      trim(payload?.reason) || `Hoàn tiền giao dịch ${payment.referenceNumber}`;
+
+    let gatewayMessage: string | null = null;
+    let gatewayPayload: any = null;
+    let gatewayTransId: string | null = null;
+
+    if (paymentType === PaymentType.MOMO) {
+      const transId = payment.transactionID;
+      if (!transId || transId === '0') {
+        throw new BadRequestException('Giao dịch không có mã giao dịch cổng.');
+      }
+
+      const { refundUrl, refundParam } = this.MoMo.generateRefundUrl({
+        requestId: `${Date.now()}`,
+        orderId: payment.referenceNumber,
+        amount,
+        transId,
+        lang: 'vi',
+        description,
+      });
+
+      let data: any;
+      try {
+        const resp = await this.httpService.axiosRef.post(
+          refundUrl,
+          JSON.stringify(refundParam),
+          {
+            headers: {
+              'Content-Type': 'application/json',
+            },
+          },
+        );
+        data = resp.data;
+      } catch (error) {
+        this.logger.error(
+          `MoMo refund call failed for ${payment.referenceNumber}`,
+          error?.response?.data || error?.message || error,
+        );
+        throw new BadRequestException(
+          error?.response?.data?.message ||
+            'Cổng MoMo hoàn tiền thất bại. Vui lòng thử lại sau.',
+        );
+      }
+
+      if (!this.MoMo.verifyRefundResponseSignature(data)) {
+        this.logger.error(
+          `MoMo refund response signature invalid for ${payment.referenceNumber}`,
+        );
+        throw new BadRequestException('Invalid MoMo refund signature.');
+      }
+
+      gatewayPayload = data ? JSON.stringify(data) : null;
+      gatewayMessage = data?.message || null;
+      gatewayTransId = data?.transId ? `${data.transId}` : null;
+
+      if (Number(data?.resultCode) !== MomoPaymentResult.SUCCESS) {
+        this.logger.error(
+          `MoMo refund rejected for ${payment.referenceNumber}: ${data?.resultCode} ${gatewayMessage}`,
+        );
+        throw new BadRequestException(
+          gatewayMessage || 'Cổng MoMo từ chối hoàn tiền.',
+        );
+      }
+    } else if (
+      paymentType === PaymentType.VTC_PAY ||
+      paymentType === PaymentType.DOMESTIC_BANK ||
+      paymentType === PaymentType.INTERNATIONAL_CARD
+    ) {
+      const pm = payment.paymentMethod;
+      const refundOrder = this.VTCPay.generateRefundMoneyOrder({
+        pm,
+        refNumber: payment.referenceNumber,
+        refundAmount: amount,
+      });
+
+      let data: any;
+      try {
+        const resp = await this.httpService.axiosRef.post(
+          this.VTCPay.getRefundMoneyUrl(),
+          JSON.stringify(refundOrder),
+          {
+            headers: {
+              'Content-Type': 'application/json',
+            },
+          },
+        );
+        data = resp.data;
+      } catch (error) {
+        this.logger.error(
+          `VTCPay refund call failed for ${payment.referenceNumber}`,
+          error?.response?.data || error?.message || error,
+        );
+        throw new BadRequestException(
+          'Cổng VTCPay hoàn tiền thất bại. Vui lòng thử lại sau.',
+        );
+      }
+
+      gatewayPayload = data ? JSON.stringify(data) : null;
+      gatewayMessage = (data?.Description as string) || null;
+
+      // ResponseCode 1 = success (same convention as the query API)
+      if (Number(data?.ResponseCode) !== OrderRespStatus.SUCCESS) {
+        this.logger.error(
+          `VTCPay refund rejected for ${payment.referenceNumber}: ${data?.ResponseCode} ${gatewayMessage}`,
+        );
+        throw new BadRequestException(
+          gatewayMessage || 'Cổng VTCPay từ chối hoàn tiền.',
+        );
+      }
+    } else {
+      throw new BadRequestException(
+        'Phương thức thanh toán không hỗ trợ hoàn tiền qua cổng.',
+      );
+    }
+
+    let descriptors: PaymentNotification[] = [];
+
+    const result = await this.paymentRepository.manager.transaction(
+      async (transactionManager: EntityManager) => {
+        // atomic claim — a concurrent refund loses here and rolls back
+        const claimed = await transactionManager.getRepository(Payment).update(
+          { id: payment.id, status: PaymentStatus.SUCCESSFULLY },
+          {
+            status: PaymentStatus.REFUNDED,
+            transactionID: gatewayTransId ?? payment.transactionID ?? null,
+            message: gatewayMessage ?? description,
+            order_payload: gatewayPayload,
+          },
+        );
+        if (claimed.affected !== 1) {
+          throw new BadRequestException(ALREADY_REFUNDED);
+        }
+
+        // REFUND bill — same shape as rent refundRent: positive
+        // amount/points credited back to the user's wallet
+        const nBill = new Bill();
+        nBill.amount = bill.amount;
+        nBill.points = bill.amount;
+        nBill.action = BillAction.REFUND;
+        nBill.type = BillType.BALANCE;
+        nBill.userId = user.id;
+        nBill.payment_id = payment.id;
+        nBill.createdById = admin.id;
+        nBill.description = description;
+        await transactionManager.getRepository(Bill).save(nBill);
+
+        // lock + atomic refund credit (same convention as refundRent)
+        await this.walletService.lockWallet(transactionManager, user.id);
+        const after = await this.walletService.adjust(
+          transactionManager,
+          user.id,
+          { points: amount },
+        );
+
+        // devices read can stay non-locking — tokens only
+        const gUser = await transactionManager.getRepository(User).findOne({
+          where: { id: user.id },
+          relations: ['devices'],
+        });
+        const devices = gUser?.devices ?? [];
+
+        descriptors = [
+          {
+            devices,
+            title: 'Thông báo hoàn tiền',
+            body: `Giao dịch ${payment.referenceNumber} đã được hoàn tiền: +${amount} điểm. Điểm hiện tại của bạn là: ${after.points}.`,
+          },
+        ];
+
+        return { walletPointsAfter: after.points };
+      },
+    );
+
+    await this.flushNotifications(descriptors);
+
+    return {
+      payment: {
+        id: payment.id,
+        referenceNumber: payment.referenceNumber,
+        status: PaymentStatus.REFUNDED,
+        message: gatewayMessage ?? description,
+        transactionID: gatewayTransId ?? payment.transactionID ?? null,
+      },
+      refund: {
+        amount,
+        points: amount,
+        description,
+        walletPointsAfter: result.walletPointsAfter,
+        paymentType,
+        refundedBy: admin.id,
+      },
+    };
   }
 
   async syncVTCPayOrderStatus(refNumber: string) {

@@ -1,5 +1,7 @@
 import { AdminAuth } from '@common/decorators/admin-auth.decorator';
+import { GetAdmin } from '@common/decorators/current-principal.decorator';
 import { PaymentMethodApis } from '@common/constants/api.constant';
+import Admin from '@modules/admin/entities/admin.entity';
 import {
   Body,
   Controller,
@@ -22,6 +24,7 @@ import PaymentMethod from './entities/paymentMethod.entity';
 import { PaymentService } from './payment.service';
 import { ListDepositPointDto } from './dto/list-deposit-point.dto';
 import { TogglePaymentStatusDto } from './dto/toggle-payment-status.dto';
+import { AdminRefundPaymentDto } from './dto/admin-refund-payment.dto';
 
 @ApiTags('admin/payment')
 @Controller('admin')
@@ -120,6 +123,26 @@ export class PaymentAdminController {
     @Body() payload: TogglePaymentStatusDto,
   ) {
     return this.paymentService.togglePaymentStatus(+paymentId, payload);
+  }
+
+  @AdminAuth(PaymentMethodApis.REFUND_PAYMENT)
+  @ApiOperation({
+    summary:
+      'Refund a successful top-up payment through the original gateway (MoMo / VTCPay), role ADMIN or role have permission REFUND_PAYMENT',
+  })
+  @Post('payments/:paymentId/refund')
+  adminRefundPayment(
+    @Param('paymentId') paymentId: number,
+    @GetAdmin() admin: Admin,
+    @Body() payload: AdminRefundPaymentDto,
+    @I18n() i18n: I18nContext,
+  ) {
+    return this.paymentService.adminRefundPayment(
+      +paymentId,
+      admin,
+      payload,
+      i18n.lang,
+    );
   }
 
   @AdminAuth(PaymentMethodApis.VIEW_PAYMENT_METHOD)

@@ -131,6 +131,7 @@ export enum PaymentMethodApis {
   VIEW_PAYMENT_METHOD = 'VIEW_PAYMENT_METHOD',
   EDIT_PAYMENT_METHOD = 'EDIT_PAYMENT_METHOD',
   DELETE_PAYMENT_METHOD = 'DELETE_PAYMENT_METHOD',
+  REFUND_PAYMENT = 'REFUND_PAYMENT',
 }
 
 export enum ReportIncidentApis {
@@ -371,6 +372,7 @@ export const AllApiRequiredPermission = [
       { key: 'VIEW_PAYMENT_METHOD', value: 'Xem' },
       { key: 'EDIT_PAYMENT_METHOD', value: 'Sửa' },
       { key: 'DELETE_PAYMENT_METHOD', value: 'Xóa' },
+      { key: 'REFUND_PAYMENT', value: 'Hoàn tiền giao dịch' },
     ],
   },
   {
