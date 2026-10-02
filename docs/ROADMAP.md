@@ -79,11 +79,11 @@ DAY/BLOCK/MONTH đều là **pass đi nhiều chuyến không giới hạn lư�
 
 | # | Task | Size | Ghi chú |
 |---|---|---|---|
-| 4.1 | Scale ngang API replicas + load balancer | M | Cần 1.6: hết cron in-memory |
-| 4.2 | RMQ consumer scaling theo queue depth | M | |
+| 4.1 | Scale ngang API replicas + load balancer | M | Cần 1.6: hết cron in-memory — **Code sẵn sàng: PROCESS_ROLE + nginx (`perf/nginx.conf` + compose 2×api) + BullMQ competing consumers; LB/autoscale là hạ tầng vận hành** (runbook: docs/PRODUCTION_TOPOLOGY.md) |
+| 4.2 | RMQ consumer scaling theo queue depth | M | **Code sẵn sàng: PROCESS_ROLE + RMQ & BullMQ đều competing consumers (`--scale vivubike-worker=N`); autoscale theo queue depth là hạ tầng vận hành** (runbook + ngưỡng getJobCounts/rabbitmqctl: docs/PRODUCTION_TOPOLOGY.md §4) |
 | 4.3 | Warehouse/partition đầy đủ cho tracking/log + retention policy | M | Defer từ 3.5: batch delete + `idx_tracking_createdAt` là path scale của Phase 3; native range partitioning theo tháng (kèm reorder PK/truy vấn partition-prune) làm ở Phase 4 khi data đủ lớn để đáng đổi |
-| 4.4 | **Đánh giá vendor lock**: SLA, auth, batch API / MQTT — nút thắt thật của hệ thống | M | Vendor là SPOF khi scale |
-| 4.5 | Multi-AZ + failover Postgres | L | |
+| 4.4 | **Đánh giá vendor lock**: SLA, auth, batch API / MQTT — nút thắt thật của hệ thống | M | Vendor là SPOF khi scale — **Assessment doc: docs/PRODUCTION_TOPOLOGY.md** (§4.4: facts verify từ `LockCommandService` — HTTP trần không auth, lệnh đơn IMEI; 4 câu hỏi đặt vendor + fallback cache/queue/circuit breaker) |
+| 4.5 | Multi-AZ + failover Postgres | L | **Guidance: docs/PRODUCTION_TOPOLOGY.md** (§4.5 — app-level đã sẵn sàng: stateless API + Redis-backed rate limits/sockets + BullMQ shared; còn lại là hạ tầng managed multi-AZ) |
 
 ---
 

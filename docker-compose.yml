@@ -1,6 +1,55 @@
 version: '3.4'
 
+# ============================================================================
+# PRODUCTION TOPOLOGY, LOCAL SHAPE (Phase 4.1/4.2 — docs/PRODUCTION_TOPOLOGY.md)
+#
+#   Internet ──> LB (nginx here / managed ALB-GCLB in prod)
+#                  └──> N x [ api process  PROCESS_ROLE=api  ]  (HTTP only,
+#                          │      stateless: rate limits + socket fan-out
+#                          │      are Redis-backed, crons OFF)
+#                          └──> pgbouncer ──> Postgres primary (+ replica)
+#                  RMQ ──> M x [ worker process  PROCESS_ROLE=worker ]
+#                          (RMQ consumer + BullMQ workers + crons, health
+#                           on PORT+1; competing consumers — scale freely)
+#                  Redis ── rate limits, BullMQ, socket adapter, cache
+#                  Supabase Storage ── files (S3-compatible)
+#
+#   - vivubikebackend + vivubike_api_2 are the API fleet behind
+#     perf/nginx.conf (least_conn). Same image, same env_file; only
+#     vivubikebackend owns migrations/seed (Dockerfile CMD) — api_2 and
+#     the worker run plain `node dist/main` after the app is healthy.
+#   - ONE worker fleet (vivubike-worker). Scale it freely:
+#       docker compose up -d --scale vivubike-worker=3
+#     RMQ delivers each message to exactly one consumer and BullMQ jobs
+#     are competing consumers — both are safe to multiply. (No fixed
+#     container_name on that service precisely so --scale works.)
+#   - Going beyond two API replicas: copy the vivubike_api_2 block and
+#     add the new DNS name to the upstream in perf/nginx.conf (fixed
+#     container names don't survive --scale; autoscaling replaces the
+#     static pair at the LB layer in prod).
+#   - Managed services in prod: Postgres primary+replica (RDS/Cloud SQL
+#     pattern), managed MQ or RMQ quorum queues, managed Redis, managed
+#     LB — see docs/PRODUCTION_TOPOLOGY.md §4.5 (multi-AZ).
+# ============================================================================
+
 services:
+  # Phase 4.1 — the LB. Only public entry point (:80); api replicas have
+  # no host ports. Config: perf/nginx.conf (upstream least_conn, websocket
+  # upgrade for /socket.io/, /metrics denied at the edge).
+  nginx:
+    image: nginx:alpine
+    container_name: nginx-vivubike
+    restart: always
+    ports:
+      - '80:80'
+    volumes:
+      - ./perf/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - vivubikebackend
+      - vivubike_api_2
+    networks:
+      - network-bridge
+
   postgres:
     restart: always
     container_name: postgres-vivubike
@@ -53,19 +102,21 @@ services:
       dockerfile: ./Dockerfile
     container_name: vivubikebackend
     depends_on:
+      - pgbouncer
       - postgres
       - rabbitmq
       - redis
-    ports:
-      - 4000:4000
+    # No host ports: nginx fronts the API fleet. For a quick
+    # no-nginx smoke run, publish '127.0.0.1:4000:4000' temporarily.
     env_file:
       - .env
-    # Task 3.2 — hybrid process: HTTP API + RMQ consumer + BullMQ
-    # workers. Split deployment: this stays (or PROCESS_ROLE=api +
-    # CRONJOB=false in .env for api-only replicas), the vivubike-worker
-    # service below takes the consumers.
+    # Task 3.2 + 4.1 — API-only process: HTTP on PORT, NO RMQ consumer,
+    # NO BullMQ workers, NO in-process crons. The default Dockerfile CMD
+    # runs `migration:run && seed` before boot — this service is the
+    # ONLY one that owns schema (api_2 + worker start after it healthy).
     environment:
-      PROCESS_ROLE: all
+      PROCESS_ROLE: api
+      CRONJOB: 'false'
     # Production override (Task 3.3): point the app at PgBouncer instead
     # of postgres directly, i.e. in the production .env set
     #   POSTGRES_HOST=pgbouncer
@@ -91,11 +142,66 @@ services:
     networks:
       - network-bridge
 
-  # Task 3.2 — the consumer process: RMQ microservice + BullMQ workers
-  # (same image/codebase, PROCESS_ROLE=worker). Runs NO migrations —
-  # the app service owns them, and the health-gated depends_on below
-  # starts the worker only after the app is healthy (schema ready).
-  # Until then restart: always covers the first-boot window.
+  # Phase 4.1 — API replica #2. Same image/env as vivubikebackend,
+  # PROCESS_ROLE=api, NOT published to the host (nginx is the entry).
+  # Starts only after vivubikebackend is healthy so it never races the
+  # migrations (schema is owned by vivubikebackend's CMD, above).
+  #
+  # Do NOT --scale this service (fixed container_name needed by the
+  # nginx upstream); add explicit replicas per the header comment.
+  vivubike_api_2:
+    restart: always
+    build:
+      context: .
+      dockerfile: ./Dockerfile
+    container_name: vivubike_api_2
+    depends_on:
+      pgbouncer:
+        condition: service_started
+      postgres:
+        condition: service_started
+      rabbitmq:
+        condition: service_started
+      redis:
+        condition: service_started
+      vivubikebackend:
+        condition: service_healthy
+    # plain node — no migration:run/seed here (vivubikebackend owns them)
+    command: ['node', 'dist/main']
+    env_file:
+      - .env
+    environment:
+      PROCESS_ROLE: api
+      CRONJOB: 'false'
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'curl -fsS http://localhost:$${PORT:-4000}/health || exit 1',
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    logging:
+      driver: 'json-file'
+      options:
+        max-size: '128mb'
+    networks:
+      - network-bridge
+
+  # Task 3.2 / Phase 4.2 — the consumer fleet: RMQ microservice +
+  # BullMQ workers (same image/codebase, PROCESS_ROLE=worker). Runs NO
+  # migrations — the app service owns them, and the health-gated
+  # depends_on below starts the worker only after the app is healthy
+  # (schema ready). Until then restart: always covers the first-boot
+  # window.
+  #
+  # This is the ONLY worker fleet — the api replicas above consume
+  # nothing and run no crons. Scaling is safe and linear (competing
+  # consumers on both RMQ and BullMQ):
+  #   docker compose up -d --scale vivubike-worker=3
+  # (no container_name on purpose — a fixed name would break --scale)
   #
   # HTTP on this container serves /health + /metrics ONLY (the process
   # listens on PORT + 1, i.e. .env PORT 4000 -> 4001) and is not routed
@@ -107,7 +213,6 @@ services:
     build:
       context: .
       dockerfile: ./Dockerfile
-    container_name: vivubike-worker
     depends_on:
       postgres:
         condition: service_started

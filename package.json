@@ -24,6 +24,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
+    "load:test": "node perf/load-test.js",
     "prepare": "husky"
   },
   "dependencies": {
