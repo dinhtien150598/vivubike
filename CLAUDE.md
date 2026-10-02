@@ -13,7 +13,7 @@ npm run migration:generate -- TenMigration   # sinh migration từ entity
 npm run migration:run | migration:revert | migration:show
 ```
 
-Dự án KHÔNG có test suite (jest 27 giữ nguyên dạng dead config) — thay đổi lớn phải verify thủ công; payment có self-test signature flow (ký body bằng secret local rồi curl).
+Kiểm thử: **vitest** (`npm test`) — state machine, wallet settlement math, api-envelope. CI: GitHub Actions (lint+build+test+drift check). E2E luồng thuê vẫn verify thủ công bằng mock telemetry (POST /lock/message-data).
 
 ## Convention bất biến
 

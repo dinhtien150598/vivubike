@@ -1,5 +1,7 @@
 # ViVuBike Backend
 
+[![CI](https://github.com/dinhtien150598/vivubike/actions/workflows/ci.yml/badge.svg)](https://github.com/dinhtien150598/vivubike/actions/workflows/ci.yml)
+
 Backend API cho hệ thống thuê xe đạp công cộng ViVuBike, xây dựng trên NestJS + PostgreSQL + TypeORM + Redis + RabbitMQ.
 
 Tài liệu cho frontend (định dạng response, hai loại token user/admin, bảng chuyển route `/admin/*`): [docs/API_CONTRACT.md](docs/API_CONTRACT.md).
@@ -49,6 +51,25 @@ npm run migration:revert             # hoàn tác migration gần nhất
 npm run migration:generate -- TenMigration   # sinh migration mới từ entity
 npm run seed                         # nạp dữ liệu gốc (xem bên dưới)
 ```
+
+## Kiểm thử
+
+Unit test chạy bằng **vitest** (thay cho jest 27 chưa từng cấu hình chạy được — roadmap 3.7). Test thuần, không cần database:
+
+```sh
+npm test            # vitest run (một lần)
+npm run test:watch  # vitest (watch mode)
+```
+
+Test nằm cạnh source dưới dạng `*.spec.ts` (`src/**/*.spec.ts`):
+
+- `src/modules/rent/trip-state.service.spec.ts` — khóa toàn bộ ma trận chuyển trạng thái trip/bicycle (kể cả regression `PENDING_RETURN → ACTIVE` từ bug telemetry).
+- `src/modules/user/wallet.service.spec.ts` — khóa từng giá trị của `computeTopUpSettlement` (gồm quirk debt-partial còn được giữ nguyên).
+- `src/common/utils/api-envelope.spec.ts` — contract envelope `{ data, meta }` cho frontend.
+
+CI (`.github/workflows/ci.yml`) chạy 2 job trên mỗi push vào `main` / pull request: `quality` (lint + build + test) và `migrations-check` (áp migration lên Postgres sạch, rồi `migration:generate` — fail nếu entity sinh ra migration mới, tức schema drift).
+
+Xác minh luồng trip end-to-end (rent → unlock → telemetry → end) hiện vẫn là bộ curl mock-telemetry thủ công (POST `/lock/message-data`) — chưa có e2e tự động vì cần RMQ + app đang chạy.
 
 ## Seed dữ liệu gốc
 

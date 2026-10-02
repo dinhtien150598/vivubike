@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  quality:
+    name: Lint, build, unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # .npmrc sets legacy-peer-deps=true (see repo root)
+      - run: npm ci
+
+      # eslint --fix: exits non-zero on errors only; the ~160 pre-existing
+      # unused-var warnings are baseline (refactor rounds).
+      - run: npm run lint
+
+      - run: npm run build
+
+      - run: npm test
+
+  migrations-check:
+    name: Migrations apply + schema drift
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:14-alpine
+        env:
+          POSTGRES_USER: admin
+          # local .env.sample ships an empty password; CI needs a real one
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: vivubike-dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U admin -d vivubike-dev"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # ormconfig.ts reads the POSTGRES_* env directly (no .env in CI).
+      # port 5432 — the service is published on the runner's default port,
+      # unlike local docker-compose which uses host port 54322.
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: '5432'
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: vivubike-dev
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Apply all migrations to a fresh database
+        run: npm run migration:run
+
+      - name: Fail on schema drift (entities not covered by migrations)
+        run: |
+          rm -f src/migrations/*CICheck.ts
+          npm run migration:generate -- src/migrations/CICheck
+          if ls src/migrations | grep -q CICheck; then
+            echo "::error::Schema drift: entities differ from migrations. Generate and commit a migration (npm run migration:generate -- TenMigration)."
+            cat src/migrations/*CICheck.ts
+            exit 1
+          fi
+          echo "No drift — entities match the applied migrations."
