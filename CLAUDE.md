@@ -17,6 +17,15 @@ Dự án KHÔNG có test suite (jest 27 giữ nguyên dạng dead config) — th
 
 ## Convention bất biến
 
+### 0.0 Trip lifecycle ownership (Round 4)
+- **rent module sở hữu toàn bộ trip lifecycle**: startRent/unlock, temporaryUnlock, scan, endRent, cancel/unlock-pending, manualEnd, telemetry state machine (`applyTelemetryPacket`), warning job — tất cả trong `TripService` + `TripController` của rent module.
+- **bicycle module = fleet CRUD thuần** — cấm chứa logic tạo/đổi Rent hay trừ điểm thuê.
+- **lock module = hardware**: webhook ingest (đóng băng path), Lock row persistence + emit `sync_status_user_rent`, GPS interval jobs, QR. Cấm ghi Rent/Bicycle/Tracking rows trực tiếp.
+- Mọi đổi Rent.status / Bicycle.status PHẢI qua `TripStateService` (`assertTripTransition`/`assertBicycleTransition`) — matrix transition là truth duy nhất; telemetry illegal → warn+skip (không nack-loop).
+- Lệnh vendor HTTP (unlock/status/beacon/position-interval) đi qua `LockCommandService` (`@shared/lock-command`) — không gọi HTTP vendor trực tiếp.
+- RMQ publisher: KHÔNG truyền `noAck`/`queueOptions` vào client options (reply consumer sẽ bị broker từ chối 406 → crash); publisher eager-connect lúc boot (main.ts).
+- TypeORM 0.3 gotcha: `createQueryBuilder()` KHÔNG alias + `addSelect('col')` sẽ silently drop cột `select:false` (vụ login fail round 4) — luôn dùng alias.
+
 ### 0.1 Payment (Round 3)
 - **WalletService (`src/modules/user/wallet.service.ts`) là đường ghi ví DUY NHẤT** — SQL delta + `FOR UPDATE`. Cấm ghi `points/debtPoints` kiểu read-modify-write.
 - Settlement top-up đi qua `settleSuccessfulTopUp`/`markTopUpFailed` (claim PENDING nguyên tử → idempotent, replay không cộng 2 lần). Notification push SAU commit.

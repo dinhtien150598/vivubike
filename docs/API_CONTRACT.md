@@ -123,3 +123,10 @@ Khi `APP_ENV != production`, Swagger UI tại `/api` — các endpoint cốt lõ
 - Mapping mã lỗi MoMo: `0` thành công · `1006` hủy · `13`/`11` thất bại · `1000`/`1005` chờ (giữ PENDING).
 - `GET /payment/:orderId/status` giờ **yêu cầu token** và chỉ tra được đơn của chính mình.
 - Quan trọng: MoMo IPN thật gửi kèm `accessKey` — đã đưa vào whitelist DTO (trước đây mọi IPN thật bị 400).
+
+## 9. Thuê xe (Round 4)
+
+- **KYC bắt buộc**: user chưa duyệt CCCD gọi unlock → 400 "Bạn cần hoàn tất định danh (KYC) trước khi thuê xe."
+- **Unlock response giờ trả `status` THẬT**: khi vendor khóa không phản hồi, `status: "PENDING_RENT"` (trước đây luôn hardcode "ACTIVE"). FE dựa vào `stateRent`/`stateBicycle` như cũ — 2 field này luôn đúng.
+- Cancel pending rent giờ **trả xe về trạng thái khóa** (trước đây xe kẹt PENDING_RENT) + hoàn điểm.
+- Chuyến đã COMPLETED không thể bị telemetry kích hoạt lại.
