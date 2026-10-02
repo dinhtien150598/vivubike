@@ -58,4 +58,17 @@ export class TokenService {
     }
     return payload;
   }
+
+  // Task 3.4 — mirror of verifyRefreshToken for the socket gateway's
+  // handshake auth: same audience secret, plus the `type` claim check
+  // so a user token can never authenticate as admin (or vice versa).
+  verifyAccessToken(accessToken: string, type: TokenType): TokenPayload {
+    const payload = this.jwtService.verify<TokenPayload>(accessToken, {
+      secret: this.secrets(type).access as string,
+    });
+    if (payload?.type !== type) {
+      throw new UnauthorizedException();
+    }
+    return payload;
+  }
 }

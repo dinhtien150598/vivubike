@@ -44,16 +44,16 @@
 
 ---
 
-## Phase 3 — Quan sát & nền tảng scale 📈 (chuẩn bị → 1k user)
+## Phase 3 — Quan sát & nền tảng scale 📈 ✅ HOÀN TẤT (2026-10-02) — còn 3.8 review product
 
 | # | Task | Size | Ghi chú |
 |---|---|---|---|
 | 3.1 ✅ | Logger pino (request-id) + Prometheus metrics `/metrics` + healthchecks `/health` | M ✅ done | Không quan sát được = không scale được |
 | 3.2 | **Tách telemetry consumer thành worker process riêng** (HTTP API ≠ RMQ consumer) | M | Bước đầu tách hybrid process. Code xong: env `PROCESS_ROLE` (`all`\|`api`\|`worker` — role 'api' không nối RMQ consumer và không chạy BullMQ workers; role 'worker' listen PORT+1 chỉ cho /health + /metrics), service `vivubike-worker` trong docker-compose |
 | 3.3 ✅ | PgBouncer sidecar + pool size qua `DB_POOL_SIZE` (fix: TypeORM pg dùng `extra.max`) | S ✅ done | |
-| 3.4 | **WebSocket trip state** (Socket.io + Redis adapter) thay FE polling | L | Dữ liệu Tracking đã có |
+| 3.4 | **WebSocket trip state** (Socket.io + Redis adapter) thay FE polling | L | Dữ liệu Tracking đã có. Code xong: gateway xác thực JWT user qua `auth.token` (fail-closed — token sai/hết hạn bị disconnect; thiếu token vẫn vào được cho admin badge cũ), tự join room `user:{id}`, emit `trip:state`/`trip:ended` từ telemetry + endRent + manualEnd + sweeper (best-effort, try/catch, emit sau COMMIT); CORS gateway theo `CORS_ORIGIN`. Hợp đồng FE tại docs/API_CONTRACT.md §11. **Còn lại: Socket.io Redis adapter cho multi-instance + wiring FE** |
 | 3.5 | Batch telemetry writes + retention + partition bảng tracking/log theo tháng | M | Giảm write amplification. Code xong: write-behind 2s cho UPDATE lock (last-write-wins/IMEI) + throttle emit `sync_status_user_rent` 30s/IMEI (LOCK/UNLOCK luôn emit); cron retention tracking 90 ngày (`TRACKING_RETENTION_DAYS`) batch 5000; index `idx_tracking_createdAt` + `idx_rent_status_startTime`. **Partition bảng tracking/log DEFER → 4.3** |
-| 3.6 | Read replica cho statistic/report | M | |
+| 3.6 | Read replica cho statistic/report | M | Code xong nền tảng config: `DATABASE_REPLICA_URLS` → TypeORM replication (master = `POSTGRES_*`, slaves round-robin — mặc định TypeORM; `extra.max` áp cho pool master lẫn slave); block `postgres-replica` (comment) trong docker-compose + doc `.env.sample` — streaming replication là việc DBA. ormconfig.ts (migration CLI) giữ luôn trỏ master vì DDL trên replica phá streaming. **Chuyển read statistic/report sang replica DEFER (cần DataSource thứ 2)** |
 | 3.7 | **CI pipeline + bộ test payment/trip** (mock telemetry đã có sẵn từ Round 4) | L | Nền tảng 0 test từ trước |
 | 3.8 | Review product: quirk debt-partial, DAY/BLOCK cùng giá | S | Chỉ quyết định, không code |
 

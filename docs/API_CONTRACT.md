@@ -148,3 +148,47 @@ Hành vi:
 - **Xe đang giữ là "độc quyền"**: user khác unlock xe đó → 400 `reservation.notYours` ("Xe đang được giữ bởi người dùng khác"). Chỉ chính chủ unlock được; hold chuyển CONVERTED rồi đi tiếp luồng thuê như thường.
 - `reserve` chỉ nhận xe `LOCKED`, đang active, có khóa (400 `reservation.notReservable` nếu xe không ở trạng thái giữ được; heartbeat/pin/trạm vẫn do unlock kiểm tra).
 - Race 2 user giữ cùng 1 xe: ai thắng claim `LOCKED → RESERVED` người đó giữ, người kia nhận 400 `bicycle.rentingByOtherUser`.
+
+## 11. WebSocket (realtime) — trạng thái chuyến đi (Roadmap 3.4)
+
+Kênh socket.io thay việc FE polling trạng thái chuyến. Gateway chạy **trên cùng host/port với app HTTP** (không có port riêng), default namespace `/`.
+
+**Kết nối + auth** — JWT user truyền qua `auth` object (KHÔNG đưa token lên query string — URL bị log ở proxy):
+
+```js
+const socket = io('https://<api-host>:<PORT>', { auth: { token: '<JWT user>' } });
+```
+
+- Token hợp lệ (`type: "user"`, ký bởi `JWT_KEY`) → server **tự join** room `user:{id}` — FE không cần gọi event join nào thêm.
+- Token thiếu → kết nối vẫn thông (tương thích admin badge cũ) nhưng **không bao giờ nhận event `trip:*`**.
+- Token sai/hết hạn/sai loại (admin token) → server **disconnect** ngay.
+
+**Events (server → room của chính user đó):**
+
+`trip:state` — chuyến đi đang chạy đổi trạng thái do bản tin telemetry (mở/đóng khóa):
+
+```jsonc
+{
+  "rentId": 123,
+  "status": "ACTIVE",               // ACTIVE | TEMPORARY
+  "stateRent": "Xe đang di chuyển", // text tiếng Việt (enum StateRent, giống HTTP response)
+  "bicycleStatus": "RENTAL"         // RENTAL (đang chạy) | TEMPORARY (khóa tạm)
+}
+```
+
+`trip:ended` — chuyến đi kết thúc: endRent thường, admin kết thúc hộ, hệ thống tự kết thúc quá giờ, hoặc huỷ chuyến pending:
+
+```jsonc
+{
+  "rentId": 123,
+  "status": "COMPLETED", // COMPLETED | CANCELLED
+  "totalPoints": 25000   // tổng điểm chuyến đi (ticket + quá giờ); CANCELLED luôn = 0 (hoàn điểm báo qua FCM/bill, không qua event này)
+}
+```
+
+Ghi chú:
+
+- Event là **best-effort**: lỗi socket không bao giờ ảnh hưởng luồng thuê/trả xe. Khi socket reconnect, FE nên re-fetch trạng thái qua HTTP — **các endpoint polling giữ nguyên, vẫn hỗ trợ**.
+- Event cũ của admin badge (`count-noti-request`, `noti-request`, `increase-noti-count`, `user-debt-point`, `updated-noti-request`) **không đổi** — hiện chưa có auth (hạn chế đã biết, xử lý round sau).
+- CORS của gateway theo `CORS_ORIGIN` (danh sách origin như HTTP), không còn `*`.
+- Hạn chế đã biết: chưa có Socket.io Redis adapter — khi chạy nhiều instance (PROCESS_ROLE split), event chỉ tới client đang nối đúng instance phát event; adapter là bước kế tiếp của 3.4.

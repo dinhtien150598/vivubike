@@ -50,6 +50,7 @@ import { I18nService } from 'nestjs-i18n';
 import { EntityManager, In, Repository } from 'typeorm';
 import { getMessaging } from 'firebase-admin/messaging';
 import { LockCommandService } from '@shared/lock-command/lock-command.service';
+import { SocketGateway } from '@shared/socket/socket.gateway';
 import {
   JOB_WARNING_END_RENT,
   QUEUE_TRIP_JOBS,
@@ -115,9 +116,31 @@ export class TripService {
     private readonly reportService: ReportService,
     private readonly lockCommandService: LockCommandService,
     private readonly reservationService: ReservationService,
+    private readonly socketGateway: SocketGateway,
     @Inject(RABBITMQ_CLIENT)
     private client: ClientProxy,
   ) {}
+
+  /**
+   * Task 3.4 — best-effort realtime push to the rider's socket room
+   * (`user:{id}`, joined at gateway connect via their JWT). Trip events
+   * are notifications, never state: this must not be able to break the
+   * telemetry / end-rent flow around it, so every failure is swallowed
+   * (the gateway's emitToUser swallows the raw emit too) and only logged.
+   */
+  private emitTripSocket(
+    userId: number,
+    event: 'trip:state' | 'trip:ended',
+    payload: Record<string, unknown>,
+  ): void {
+    try {
+      this.socketGateway.emitToUser(userId, event, payload);
+    } catch (error) {
+      this.logger.warn(
+        `[socket] ${event} to user ${userId} failed: ${error?.message}`,
+      );
+    }
+  }
 
   private async createWithTransaction(
     entity: Rent,
@@ -1439,6 +1462,18 @@ export class TripService {
         }
       }
 
+      // Task 3.4 — realtime trip end cho room user:{id}. Same total as
+      // the bill write inside the tx (ticket_price + overtime); the tx
+      // only mutates points/amount/debtPoint on that bill row.
+      const payRentBill = rent.bill.filter(
+        (b) => b.action === BillAction.PAY_RENT,
+      )[0];
+      this.emitTripSocket(user.id, 'trip:ended', {
+        rentId: rent.id,
+        status: RentStatus.COMPLETED,
+        totalPoints: (payRentBill?.ticket_price ?? 0) + overTimePrice,
+      });
+
       // Roadmap 2.4 — thưởng giới thiệu khi đây là chuyến COMPLETED đầu
       // tiên của user. Chạy SAU khi tx tiền chuyến đi đã commit; lỗi
       // thưởng không được làm hỏng response endRent đã thành công.
@@ -1671,6 +1706,18 @@ export class TripService {
       await Promise.all(promises);
     }
 
+    // Task 3.4 — an admin-ended trip must reach the rider's app too:
+    // same terminal event shape as endRent (beyond the original task
+    // list, added for consistency — see report).
+    const manualPayRentBill = existRent.bill.filter(
+      (b) => b.action === BillAction.PAY_RENT,
+    )[0];
+    this.emitTripSocket(getUser.id, 'trip:ended', {
+      rentId: rentId,
+      status: RentStatus.COMPLETED,
+      totalPoints: (manualPayRentBill?.ticket_price ?? 0) + overTimePrice,
+    });
+
     return result;
   }
 
@@ -1877,6 +1924,17 @@ export class TripService {
       }
     }
 
+    // Task 3.4 — the overtime sweeper ended the trip server-side; the
+    // rider's app learns it in realtime instead of on the next poll.
+    const systemPayRentBill = existRent.bill.filter(
+      (b) => b.action === BillAction.PAY_RENT,
+    )[0];
+    this.emitTripSocket(getUser.id, 'trip:ended', {
+      rentId: rentId,
+      status: RentStatus.COMPLETED,
+      totalPoints: (systemPayRentBill?.ticket_price ?? 0) + overTimePrice,
+    });
+
     return true;
   }
 
@@ -1983,6 +2041,16 @@ export class TripService {
               );
             },
           );
+
+          // Task 3.4 — terminal event after COMMIT (never inside the
+          // tx: a rollback must not leave a phantom "ended" on the FE).
+          // Cancelled trips charge 0 points; refunds ride the
+          // CANCEL_PENDING_RENT bill, not this event.
+          this.emitTripSocket(user.id, 'trip:ended', {
+            rentId: rent.id,
+            status: RentStatus.CANCELLED,
+            totalPoints: 0,
+          });
 
           return true;
         }
@@ -2139,6 +2207,14 @@ export class TripService {
         await transactionManager.getRepository(RentTrace).save(nRentTrace);
       },
     );
+
+    // Task 3.4 — terminal event after COMMIT, same shape as the
+    // user-facing cancel (0 points charged; refund is in the FCM body).
+    this.emitTripSocket(gUser.id, 'trip:ended', {
+      rentId: rent.id,
+      status: RentStatus.CANCELLED,
+      totalPoints: 0,
+    });
 
     // refund notification to the user's devices (same pattern as the
     // other automatic trip notifications)
@@ -2528,6 +2604,16 @@ export class TripService {
               },
             );
 
+            // Task 3.4 — realtime state cho FE (thay polling). Emits are
+            // best-effort; bicycleStatus mirrors what the packet means
+            // for the bike: open lock on a rented bicycle = RENTAL.
+            this.emitTripSocket(rent.user.id, 'trip:state', {
+              rentId: rent.id,
+              status: RentStatus.ACTIVE,
+              stateRent: StateRent.ACTIVE,
+              bicycleStatus: Status.RENTAL,
+            });
+
             // send noti: mo khoa thanh cong
             if (userDevice.length) {
               const title = `Thông báo trạng thái khóa xe`;
@@ -2572,6 +2658,15 @@ export class TripService {
               },
             );
 
+            // Task 3.4 — same realtime state push for the temporary-
+            // unlock-opened path (bike rides again).
+            this.emitTripSocket(rent.user.id, 'trip:state', {
+              rentId: rent.id,
+              status: RentStatus.ACTIVE,
+              stateRent: StateRent.ACTIVE,
+              bicycleStatus: Status.RENTAL,
+            });
+
             if (sendNoti) {
               const title = `Thông báo trạng thái khóa xe`;
               const content = `Khóa xe: ${bicycle.name} đã mở. Nếu khóa không mở, vui lòng báo cáo cho bộ phận hỗ trợ xe.`;
@@ -2615,6 +2710,15 @@ export class TripService {
                 status: RentStatus.TEMPORARY,
               },
             );
+
+            // Task 3.4 — realtime state push: lock closed on a rented
+            // bike = temporary hold (FE shows "ready to end trip").
+            this.emitTripSocket(rent.user.id, 'trip:state', {
+              rentId: rent.id,
+              status: RentStatus.TEMPORARY,
+              stateRent: StateRent.TEMPORARY,
+              bicycleStatus: Status.TEMPORARY,
+            });
 
             if (sendNoti) {
               const title = `Thông báo trạng thái khóa xe`;

@@ -19,6 +19,33 @@ services:
         max-size: '128mb'
     command: ['postgres', '-c', 'max_connections=200']
 
+  # Task 3.6 — OPTIONAL read replica. The app side is already wired:
+  # set DATABASE_REPLICA_URLS (see .env.sample) and TypeORM routes
+  # writes to the master + SELECTs round-robin across the slaves.
+  #
+  # README (why this block is commented): physical STREAMING
+  # replication is a DBA task, not an app task — the primary needs
+  # wal_level=replica + a replication user/pg_hba entry, and the
+  # replica is provisioned from a pg_basebackup of the primary, then
+  # kept in recovery (hot_standby=on). A naive second container with
+  # the same volume/env is NOT a replica. Coordinate with whoever owns
+  # the database before enabling; the application only ever needs the
+  # connection URL(s).
+  #
+  # postgres-replica:
+  #   restart: always
+  #   container_name: postgres-replica-vivubike
+  #   image: postgres:14-alpine
+  #   ports:
+  #     - '127.0.0.1:54323:5432'
+  #   env_file:
+  #     - .env
+  #   # Read-only standby: rejects writes (safety net — the app never
+  #   # writes to slaves anyway).
+  #   command: ['postgres', '-c', 'hot_standby=on', '-c', 'default_transaction_read_only=on']
+  #   networks:
+  #     - network-bridge
+
   vivubikebackend:
     restart: always
     build:

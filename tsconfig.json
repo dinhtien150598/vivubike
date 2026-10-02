@@ -28,5 +28,8 @@
         "src/shared/*"
       ]
     }
-  }
+  },
+  "exclude": [
+    "vitest.config.ts"
+  ]
 }
