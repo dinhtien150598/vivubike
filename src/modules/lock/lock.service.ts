@@ -3,7 +3,7 @@ import { RABBITMQ_CLIENT } from '@shared/rabbitmq/rabbitmq.constants';
 import { Status } from '@modules/bicycle/bicycle.constants';
 import Bicycle from '@modules/bicycle/entities/bicycle.entity';
 import { FileService } from '@modules/file/file.service';
-import { FirebaseStorage } from '@shared/firebase/firebase-storage';
+import { SupabaseStorage } from '@shared/supabase/supabase-storage';
 import Rent from '@modules/rent/entities/rent.entity';
 import {
   RentStatus,
@@ -118,15 +118,15 @@ export class LockService implements OnModuleInit {
   async genQRLockCode(lock: Lock): Promise<string> {
     let qrUrl: string;
     try {
-      if (this.fileService.driver === 'firebase') {
-        // Firebase storage: upload the QR once; only regenerate when
-        // the stored URL is not a Firebase object or the lock code
-        // changed — keeps boot from re-uploading the whole fleet.
+      if (this.fileService.driver === 'supabase') {
+        // Cloud storage: upload the QR once; only regenerate when the
+        // stored URL is not a cloud object or the lock code changed —
+        // keeps boot from re-uploading the whole fleet.
         const isCurrent =
-          FirebaseStorage.isFirebaseUrl(lock.qrCodeImage) &&
+          SupabaseStorage.isSupabaseUrl(lock.qrCodeImage) &&
           lock.qrCodeImage.includes(`/${lock.code}.png`);
         if (!isCurrent) {
-          qrUrl = await this.uploadLockQrToFirebase(lock);
+          qrUrl = await this.uploadLockQr(lock);
         } else {
           qrUrl = lock.qrCodeImage;
         }
@@ -213,8 +213,8 @@ export class LockService implements OnModuleInit {
     }
   }
 
-  /** Renders the lock QR as a PNG buffer and stores it on Firebase. */
-  private async uploadLockQrToFirebase(lock: Lock): Promise<string> {
+  /** Renders the lock QR as a PNG buffer and stores it on cloud storage. */
+  private async uploadLockQr(lock: Lock): Promise<string> {
     const qrLink = `${LOCK_QR_URL}?lid=${lock.code}&mac=${lock.bluetoothMAC}&imei=${lock.IMEI}`;
     const qrCodeBase64: string = await QRCode.toDataURL(qrLink);
     const qrCodeData = qrCodeBase64.split(',')[1];

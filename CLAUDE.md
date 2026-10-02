@@ -61,7 +61,7 @@ Dự án KHÔNG có test suite (jest 27 giữ nguyên dạng dead config) — th
 - Aliases: `@common/*`, `@shared/*`, `@modules/*` — không dùng relative path vượt ranh giới module.
 
 ### 6. Lưu trữ file
-- Mọi upload đi qua `FileService` (driver `local|firebase` theo `UPLOAD_DRIVER`) — **cấm ghi disk trực tiếp bằng `fs`** trong module khác. Lock QR là ví dụ đi qua `fileService.uploadBuffer`.
+- Mọi upload đi qua `FileService` (driver `local|supabase` theo `UPLOAD_DRIVER`) — **cấm ghi disk trực tiếp bằng `fs`** trong module khác. Lock QR là ví dụ đi qua `fileService.uploadBuffer`. Supabase Storage dùng service_role key (server-only); bucket public tự tạo khi upload đầu tiên.
 - File được catalog trong entity `File`; các module tham chiếu qua FK relation, không lưu chuỗi URL rời rạc.
 
 ### 7. Route & tích hợp ngoài

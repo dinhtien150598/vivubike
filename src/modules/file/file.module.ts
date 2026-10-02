@@ -7,7 +7,7 @@ import File from './entities/file.entity';
 import { FileAdminController } from './file-admin.controller';
 import { FileController } from './file.controller';
 import { FileService } from './file.service';
-import { FirebaseStorage } from '@shared/firebase/firebase-storage';
+import { SupabaseStorage } from '@shared/supabase/supabase-storage';
 const UPLOAD_FOLDER = process.env.UPLOAD_FOLDER;
 
 @Module({
@@ -22,7 +22,7 @@ const UPLOAD_FOLDER = process.env.UPLOAD_FOLDER;
     }),
   ],
   controllers: [FileController, FileAdminController],
-  providers: [FileService, FirebaseStorage],
-  exports: [FileService, FirebaseStorage],
+  providers: [FileService, SupabaseStorage],
+  exports: [FileService, SupabaseStorage],
 })
 export class FileModule {}

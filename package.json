@@ -1,7 +1,7 @@
 {
   "name": "vivubike",
   "version": "1.0.0",
-  "description": "ViVuBike \u2014 bike-sharing backend API (thu\u00ea xe \u0111\u1ea1p c\u00f4ng c\u1ed9ng): NestJS 12 + PostgreSQL + Redis + RabbitMQ + Firebase",
+  "description": "ViVuBike — bike-sharing backend API (thuê xe đạp công cộng): NestJS 12 + PostgreSQL + Redis + RabbitMQ + Firebase",
   "author": "",
   "private": true,
   "license": "UNLICENSED",
@@ -43,6 +43,7 @@
     "@nestjs/throttler": "^6.7.1",
     "@nestjs/typeorm": "^12.0.2",
     "@nestjs/websockets": "^12.1.2",
+    "@supabase/supabase-js": "^2.117.2",
     "@types/uuid": "^8.3.4",
     "amqp-connection-manager": "^4.1.14",
     "amqplib": "^0.10.3",

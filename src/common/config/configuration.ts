@@ -37,10 +37,10 @@ export default () => ({
   },
   file: {
     upload_folder: process.env.UPLOAD_FOLDER,
-    // 'local' keeps writing to UPLOAD_FOLDER (legacy), 'firebase'
-    // uploads to Firebase Storage (requires serviceAccountKey.json).
-    upload_driver: process.env.UPLOAD_DRIVER || 'local',
-    firebase_bucket: process.env.FIREBASE_STORAGE_BUCKET,
+    // 'local' keeps writing to UPLOAD_FOLDER (legacy), 'supabase'
+    // uploads to Supabase Storage (SUPABASE_URL + SERVICE_ROLE_KEY).
+    upload_driver: process.env.UPLOAD_DRIVER || 'supabase',
+    supabase_bucket: process.env.SUPABASE_STORAGE_BUCKET,
   },
   job: {
     cron_job: process.env.CRONJOB,

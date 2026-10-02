@@ -14,7 +14,7 @@ import { DeleteResult, FindOperator, Raw, Repository } from 'typeorm';
 import { FileDto } from './dto/file.dto';
 import { ListFileDto, SortByFile } from './dto/list-file.dto';
 import File from './entities/file.entity';
-import { FirebaseStorage } from '@shared/firebase/firebase-storage';
+import { SupabaseStorage } from '@shared/supabase/supabase-storage';
 
 const APP_URL = process.env.APP_URL;
 const PORT = +process.env.PORT;
@@ -28,24 +28,24 @@ export class FileService {
     @InjectRepository(File)
     private fileRepository: Repository<File>,
     private readonly i18n: I18nService,
-    private readonly firebaseStorage: FirebaseStorage,
+    private readonly supabaseStorage: SupabaseStorage,
   ) {}
 
   /**
-   * 'firebase' uploads to Firebase Storage, 'local' keeps the legacy
+   * 'supabase' uploads to Supabase Storage, 'local' keeps the legacy
    * on-disk behavior. Falls back to 'local' (with a warning) when the
-   * Firebase credentials file is absent so the app keeps working.
+   * Supabase env is absent so the app keeps working.
    */
-  get driver(): 'local' | 'firebase' {
+  get driver(): 'local' | 'supabase' {
     if (
-      process.env.UPLOAD_DRIVER === 'firebase' &&
-      existsSync(`${process.cwd()}/serviceAccountKey.json`)
+      process.env.UPLOAD_DRIVER === 'supabase' &&
+      this.supabaseStorage.configured
     ) {
-      return 'firebase';
+      return 'supabase';
     }
-    if (process.env.UPLOAD_DRIVER === 'firebase') {
+    if (process.env.UPLOAD_DRIVER === 'supabase') {
       this.logger.warn(
-        'UPLOAD_DRIVER=firebase but serviceAccountKey.json is missing — falling back to local storage',
+        'UPLOAD_DRIVER=supabase but SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY is missing — falling back to local storage',
       );
     }
     return 'local';
@@ -99,9 +99,9 @@ export class FileService {
   async remove(id: number, lang: string): Promise<DeleteResult> {
     const file: File = await this.findOne(id, lang);
 
-    if (this.driver === 'firebase') {
+    if (this.driver === 'supabase') {
       // Best-effort — the DB row is the source of truth.
-      await this.firebaseStorage.delete(file.key);
+      await this.supabaseStorage.delete(file.key);
     } else {
       const pathFiles = join(__dirname, `../../../${UPLOAD_FOLDER}`, file.key);
       if (existsSync(pathFiles)) {
@@ -160,7 +160,7 @@ export class FileService {
         nFile.uploadedById = user?.id ?? null;
         nFile.key = buildFileName(file.originalname);
 
-        if (this.driver === 'firebase') {
+        if (this.driver === 'supabase') {
           nFile.key = `files/${nFile.key}`;
           nFile.url = await this.uploadBuffer(
             file.buffer,
@@ -195,6 +195,6 @@ export class FileService {
     objectPath: string,
     contentType: string,
   ): Promise<string> {
-    return this.firebaseStorage.uploadBuffer(buffer, objectPath, contentType);
+    return this.supabaseStorage.uploadBuffer(buffer, objectPath, contentType);
   }
 }

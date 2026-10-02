@@ -81,13 +81,18 @@ npm run start:dev
 - Swagger UI (chỉ khi `APP_ENV != production`): `http://localhost:4000/api`
 - Thiếu `serviceAccountKey.json` app vẫn boot bình thường — chỉ các tính năng Firebase bị tắt và in warning.
 
-## Lưu trữ ảnh (Firebase Storage)
+## Lưu trữ ảnh (Supabase Storage)
 
-Ảnh upload và QR code khóa xe lưu trên **Firebase Storage**:
+Ảnh upload và QR code khóa xe lưu trên **Supabase Storage** (bucket public, tự tạo khi upload đầu tiên — không cần setup tay):
 
-1. Tải `serviceAccountKey.json` từ Firebase console (Project settings → Service accounts) đặt ở root project.
-2. Trong `.env`: `UPLOAD_DRIVER=firebase` và `FIREBASE_STORAGE_BUCKET=<tên-bucket>`.
-3. Ảnh upload mới và QR khóa được đẩy thẳng lên Storage với URL công khai.
+1. Tạo project tại [supabase.com](https://supabase.com) (free tier đủ dùng).
+2. Vào **Project Settings → API**, copy 2 giá trị:
+   - `Project URL` → `SUPABASE_URL` trong `.env`
+   - `service_role` key (mục `Project API keys`) → `SUPABASE_SERVICE_ROLE_KEY` — **key bí mật, chỉ đặt trên server, không commit**
+3. Trong `.env`: `UPLOAD_DRIVER=supabase`, `SUPABASE_STORAGE_BUCKET=vivubike` (tên bucket, tùy ý).
+4. `serviceAccountKey.json` (Firebase) **vẫn cần** cho push notification + đăng ký qua SĐT — nhưng không còn liên quan đến lưu ảnh.
+
+`UPLOAD_DRIVER=local` là chế độ cũ (ghi vào thư mục `./file`) — chỉ dùng để chuyển tiếp.
 
 ## Deploy (Docker)
 
